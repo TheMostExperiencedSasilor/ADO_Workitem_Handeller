@@ -66,6 +66,7 @@ def test_invalid_urls(url):
 ])
 def test_summary_and_empty_suite(config, monkeypatch, url):
     client = create_app().test_client()
+    monkeypatch.setattr(AdoClient, 'read_test_suite_name', Mock(return_value='V15.2_HYSYS_New Features'))
     for points, summary in [
         ([{'outcome': outcome} for outcome in ['Passed', 'Failed', 'Blocked', 'Not Run', 'Unspecified']],
          {'total': 5, 'passed': 1, 'failed': 1, 'other': 3}),
@@ -78,6 +79,7 @@ def test_summary_and_empty_suite(config, monkeypatch, url):
         assert response.json['summary'] == summary
         assert response.json['testPoints'] == points
         assert response.json['planId'] == 83602
+        assert response.json['suiteName'] == 'V15.2_HYSYS_New Features'
         read.assert_called_once_with(83602, 106867)
         if not points:
             assert 'no test points' in response.json['message']
@@ -217,16 +219,19 @@ def test_project_path_encoded_once_for_all_readers(config, monkeypatch, project,
     client = AdoClient(replace(config, ado_project=project))
     project_response = Mock(status_code=200, headers={'Content-Type': 'application/json'},
                             json=Mock(return_value={'id': 'project-id', 'name': project}))
-    get = Mock(side_effect=[project_response, page([]), page([])])
+    suite_response = Mock(status_code=200, json=Mock(return_value={'name': 'Suite name'}))
+    get = Mock(side_effect=[project_response, page([]), page([]), suite_response])
     monkeypatch.setattr('services.ado_client.requests.get', get)
     client.test_connection()
     client.read_work_items([123])
     client.read_test_points(83602, 106867)
+    assert client.read_test_suite_name(83602, 106867) == 'Suite name'
     urls = [call.args[0] for call in get.call_args_list]
     assert urls == [
         f'https://dev.azure.com/configured-org/_apis/projects/{encoded}',
         f'https://dev.azure.com/configured-org/{encoded}/_apis/wit/workitems',
         f'https://dev.azure.com/configured-org/{encoded}/_apis/testplan/Plans/83602/Suites/106867/TestPoint',
+        f'https://dev.azure.com/configured-org/{encoded}/_apis/testplan/Plans/83602/Suites/106867',
     ]
 
 

@@ -16,6 +16,7 @@
   const state = {
     planId: null,
     suiteId: null,
+    suiteName: null,
     rows: [],
     visibleRows: [],
     selectedIds: new Set(),
@@ -228,7 +229,7 @@
               <th><select id="plannerFilterStatus" aria-label="Filter Status"><option value="">All statuses</option><option>Passed</option><option>Active</option><option>Failed</option></select></th>
               <th><input id="plannerFilterProductArea" type="search" aria-label="Filter Product Area" placeholder="Filter product area"></th>
               <th><input id="plannerFilterTester" type="search" aria-label="Filter Current Tester" placeholder="Filter tester"></th>
-              <th><input id="plannerFilterAutomationTestTool" type="search" aria-label="Filter Automation Test Tool" placeholder="Filter automation test tool"></th>
+              <th><select id="plannerFilterAutomationTestTool" aria-label="Filter Automation Test Tool"><option value="">All tools</option></select></th>
             </tr>
           </thead>
           <tbody id="plannerRows"></tbody>
@@ -420,7 +421,7 @@
       && (!filters.status.value || row.status === filters.status.value)
       && includes(row.productArea, filters.productArea.value)
       && includes(row.tester || 'Unassigned', filters.tester.value)
-      && includes(row.automationTestTool, filters.automationTestTool.value);
+      && (!filters.automationTestTool.value || row.automationTestTool === filters.automationTestTool.value);
   };
 
   const renderRows = () => {
@@ -481,6 +482,21 @@
     renderRows();
   };
 
+  const populateAutomationTestToolFilter = () => {
+    const values = [...new Set(state.rows.map((row) => String(row.automationTestTool || '').trim()).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b));
+    const options = [document.createElement('option')];
+    options[0].value = '';
+    options[0].textContent = 'All tools';
+    values.forEach((value) => {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = value;
+      options.push(option);
+    });
+    filters.automationTestTool.replaceChildren(...options);
+  };
+
   const loadWorkItemMetadata = async (points) => {
     const ids = [...new Set(points.map((point) => Number(point.testCaseId)).filter(Number.isFinite))];
     const byId = new Map();
@@ -509,7 +525,7 @@
       if (!existing || row.status === 'Failed' || (row.status === 'Passed' && existing === 'Active')) uniqueStatus.set(key, row.status);
     }
     const values = [
-      ['Test Plan', state.planId], ['Suite', state.suiteId], ['Test Cases', uniqueStatus.size],
+      ['Test Plan', state.planId], ['Suite', `${state.suiteName} (${state.suiteId})`], ['Test Cases', uniqueStatus.size],
       ['Passed', [...uniqueStatus.values()].filter((value) => value === 'Passed').length],
       ['Active', [...uniqueStatus.values()].filter((value) => value === 'Active').length],
       ['Failed', [...uniqueStatus.values()].filter((value) => value === 'Failed').length],
@@ -526,7 +542,6 @@
   elements.form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (elements.load.disabled) return;
-    if (!elements.url.value.trim() && primaryUrl?.value.trim()) elements.url.value = primaryUrl.value.trim();
 
     elements.load.disabled = true;
     elements.results.hidden = true;
@@ -550,6 +565,7 @@
       const metadata = await loadWorkItemMetadata(suite.testPoints);
       state.planId = suite.planId;
       state.suiteId = suite.suiteId;
+      state.suiteName = suite.suiteName;
       state.rows = suite.testPoints.map((point, index) => {
         const item = metadata.get(String(point.testCaseId)) || {};
         return {
@@ -563,10 +579,12 @@
         };
       });
 
+      populateAutomationTestToolFilter();
       clearFilters();
       renderSummary();
       elements.results.hidden = false;
       setStatus(suite.message || 'Test suite loaded.');
+      elements.url.value = '';
     } catch (error) {
       setStatus(error.message || 'Unable to load the test suite.', true);
     } finally {

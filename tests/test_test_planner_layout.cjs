@@ -19,10 +19,17 @@ test('planner keeps Test Case ID as the first real data column', () => {
 
 test('Automation Test Tool is populated and filterable in the planner', () => {
   assert.match(planner, /data-label="Automation Test Tool"/);
-  assert.match(planner, /id="plannerFilterAutomationTestTool"/);
+  assert.match(planner, /<select id="plannerFilterAutomationTestTool"/);
   assert.match(planner, /automationTestToolFromFields\(fields\)/);
-  assert.match(planner, /includes\(row\.automationTestTool, filters\.automationTestTool\.value\)/);
+  assert.match(planner, /populateAutomationTestToolFilter\(\)/);
+  assert.match(planner, /row\.automationTestTool === filters\.automationTestTool\.value/);
   assert.match(planner, /row\.automationTestTool \|\| ''/);
+});
+
+test('planner clears the loaded URL and displays the suite name with its ID', () => {
+  assert.match(planner, /state\.suiteName = suite\.suiteName/);
+  assert.match(planner, /\['Suite', `\$\{state\.suiteName\} \(\$\{state\.suiteId\}\)`\]/);
+  assert.match(planner, /elements\.url\.value = '';/);
 });
 
 test('planner wraps normal text but keeps Test Case IDs and status intact', () => {

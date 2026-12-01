@@ -49,7 +49,9 @@ def read_suite():
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
     try:
-        points = get_ado_client().read_test_points(plan_id, suite_id)
+        client = get_ado_client()
+        points = client.read_test_points(plan_id, suite_id)
+        suite_name = client.read_test_suite_name(plan_id, suite_id)
     except RuntimeError:
         return jsonify({"error": NOT_CONNECTED_MESSAGE}), 400
     except requests.Timeout:
@@ -69,7 +71,7 @@ def read_suite():
     passed = sum(point["outcome"] == "Passed" for point in points)
     failed = sum(point["outcome"] == "Failed" for point in points)
     return jsonify({
-        "planId": plan_id, "suiteId": suite_id,
+        "planId": plan_id, "suiteId": suite_id, "suiteName": suite_name,
         "summary": {"total": len(points), "passed": passed, "failed": failed,
                     "other": len(points) - passed - failed},
         "testPoints": points,
