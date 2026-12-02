@@ -25,7 +25,14 @@
     generatedMeta: null,
     rowHeights: new Map(),
     columnWidths: [145, 560, 155, 230, 240, 220],
+    adoConnected: null,
+    assignmentRunning: false,
+    verifiedIdentity: null,
+    verifiedEmail: '',
   };
+
+  const recentTesters = new Map();
+  let verificationRequestSequence = 0;
 
   const plannerTab = document.querySelector('#testResultsPlannerTab');
   const plannerPanel = document.querySelector('#testResultsPlannerPanel');
@@ -182,6 +189,12 @@
         <button id="plannerSelectAllButton" type="button" class="secondary-button" disabled>Select All</button>
         <button id="plannerUnselectAllButton" type="button" class="secondary-button" disabled>Unselect All</button>
         <button id="plannerGeneratePlaylistButton" type="button" disabled>Generate UFT Playlist</button>
+        <button id="plannerAssignTesterButton" type="button" class="secondary-button" disabled>
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M15 20v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm11 2v6m-3-3h6"/>
+          </svg>
+          Assign Tester
+        </button>
         <span id="plannerSelectedCount" class="planner-selected-count">0 selected</span>
       </div>
 
@@ -237,6 +250,39 @@
       </div>
     </div>
 
+    <dialog id="assignTesterDialog" class="assign-tester-dialog" aria-labelledby="assignTesterTitle">
+      <div class="assign-tester-card">
+        <div class="assign-tester-heading">
+          <div>
+            <h3 id="assignTesterTitle">Assign Tester</h3>
+            <p id="assignTesterPlanInfo" class="mini-status"></p>
+          </div>
+          <button id="assignTesterCloseButton" type="button" class="secondary-button" aria-label="Close Assign Tester">Close</button>
+        </div>
+        <div id="assignTesterSelectionInfo" class="assign-tester-selection"></div>
+        <label for="assignTesterRecent">Recently used testers</label>
+        <select id="assignTesterRecent" class="assign-tester-recent">
+          <option value="">Recently used testers</option>
+        </select>
+        <label for="assignTesterEmail">Tester Email Address</label>
+        <input id="assignTesterEmail" type="email" autocomplete="email" placeholder="Enter tester's email address">
+        <div class="assign-tester-verify-row">
+          <button id="assignTesterVerifyButton" type="button" class="secondary-button" disabled>Verify</button>
+          <span id="assignTesterVerifyStatus" class="mini-status" role="status" aria-live="polite"></span>
+        </div>
+        <div id="assignTesterIdentity" class="assign-tester-identity" hidden></div>
+        <div id="assignTesterProgressPanel" class="assign-tester-progress" hidden>
+          <progress id="assignTesterProgress" max="100" value="0"></progress>
+          <span id="assignTesterProgressText" role="status" aria-live="polite"></span>
+        </div>
+        <p id="assignTesterResult" class="assign-tester-result" role="status" aria-live="polite"></p>
+        <div class="assign-tester-actions">
+          <button id="assignTesterCancelButton" type="button" class="secondary-button">Cancel</button>
+          <button id="assignTesterConfirmButton" type="button" disabled>Confirm Assignment</button>
+        </div>
+      </div>
+    </dialog>
+
     <dialog id="playlistPreviewDialog" class="playlist-preview-dialog">
       <form method="dialog" class="playlist-preview-card">
         <div class="playlist-preview-heading">
@@ -271,6 +317,22 @@
     selectAll: plannerPanel.querySelector('#plannerSelectAllButton'),
     unselectAll: plannerPanel.querySelector('#plannerUnselectAllButton'),
     generate: plannerPanel.querySelector('#plannerGeneratePlaylistButton'),
+    assign: plannerPanel.querySelector('#plannerAssignTesterButton'),
+    assignDialog: plannerPanel.querySelector('#assignTesterDialog'),
+    assignClose: plannerPanel.querySelector('#assignTesterCloseButton'),
+    assignCancel: plannerPanel.querySelector('#assignTesterCancelButton'),
+    assignConfirm: plannerPanel.querySelector('#assignTesterConfirmButton'),
+    assignEmail: plannerPanel.querySelector('#assignTesterEmail'),
+    assignRecent: plannerPanel.querySelector('#assignTesterRecent'),
+    assignVerify: plannerPanel.querySelector('#assignTesterVerifyButton'),
+    assignVerifyStatus: plannerPanel.querySelector('#assignTesterVerifyStatus'),
+    assignIdentity: plannerPanel.querySelector('#assignTesterIdentity'),
+    assignPlanInfo: plannerPanel.querySelector('#assignTesterPlanInfo'),
+    assignSelectionInfo: plannerPanel.querySelector('#assignTesterSelectionInfo'),
+    assignProgressPanel: plannerPanel.querySelector('#assignTesterProgressPanel'),
+    assignProgress: plannerPanel.querySelector('#assignTesterProgress'),
+    assignProgressText: plannerPanel.querySelector('#assignTesterProgressText'),
+    assignResult: plannerPanel.querySelector('#assignTesterResult'),
     progressPanel: plannerPanel.querySelector('#playlistProgressPanel'),
     progress: plannerPanel.querySelector('#playlistProgress'),
     progressText: plannerPanel.querySelector('#playlistProgressText'),
@@ -410,6 +472,9 @@
     elements.selectAll.disabled = !state.selectionMode || state.visibleRows.length === 0;
     elements.unselectAll.disabled = !state.selectionMode || state.selectedIds.size === 0;
     elements.generate.disabled = state.selectedIds.size === 0;
+    elements.assign.disabled = state.selectedIds.size === 0
+      || state.assignmentRunning
+      || state.adoConnected !== true;
     elements.selectedCount.textContent = `${state.selectedIds.size} selected`;
     applyColumnWidths();
   };
@@ -430,7 +495,8 @@
 
     state.visibleRows.forEach((row) => {
       const tr = document.createElement('tr');
-      const rowKey = `${row.testCaseId}:${row.pointIndex}`;
+      const rowKey = `${row.testCaseId}:${row.testPointId ?? row.pointIndex}`;
+      const pointKey = row.testPointId != null ? String(row.testPointId) : `${row.testCaseId}:${row.pointIndex}`;
 
       const selectionCell = document.createElement('td');
       selectionCell.className = 'planner-selection-cell';
@@ -438,11 +504,10 @@
       checkbox.type = 'checkbox';
       checkbox.className = 'planner-case-checkbox';
       checkbox.setAttribute('aria-label', `Select test case ${row.testCaseId}`);
-      checkbox.checked = state.selectedIds.has(String(row.testCaseId));
+      checkbox.checked = state.selectedIds.has(pointKey);
       checkbox.addEventListener('change', () => {
-        const id = String(row.testCaseId);
-        if (checkbox.checked) state.selectedIds.add(id);
-        else state.selectedIds.delete(id);
+        if (checkbox.checked) state.selectedIds.add(pointKey);
+        else state.selectedIds.delete(pointKey);
         renderRows();
       });
       selectionCell.appendChild(checkbox);
@@ -570,6 +635,9 @@
         const item = metadata.get(String(point.testCaseId)) || {};
         return {
           testCaseId: point.testCaseId,
+          testPointId: point.testPointId ?? null,
+          configurationId: point.configurationId ?? null,
+          configuration: point.configuration || '',
           title: item.title || point.title || 'Title unavailable',
           status: plannerStatus(point.outcome),
           productArea: item.productArea || '',
@@ -609,12 +677,18 @@
   });
 
   elements.selectAll.addEventListener('click', () => {
-    state.visibleRows.forEach((row) => state.selectedIds.add(String(row.testCaseId)));
+    state.visibleRows.forEach((row) => {
+      const key = row.testPointId != null ? String(row.testPointId) : `${row.testCaseId}:${row.pointIndex}`;
+      state.selectedIds.add(key);
+    });
     renderRows();
   });
 
   elements.unselectAll.addEventListener('click', () => {
-    state.visibleRows.forEach((row) => state.selectedIds.delete(String(row.testCaseId)));
+    state.visibleRows.forEach((row) => {
+      const key = row.testPointId != null ? String(row.testPointId) : `${row.testCaseId}:${row.pointIndex}`;
+      state.selectedIds.delete(key);
+    });
     renderRows();
   });
 
@@ -624,9 +698,9 @@
     const selectedRows = [];
     const added = new Set();
     for (const row of state.rows) {
-      const id = String(row.testCaseId);
-      if (!state.selectedIds.has(id) || added.has(id)) continue;
-      added.add(id);
+      const pointKey = row.testPointId != null ? String(row.testPointId) : `${row.testCaseId}:${row.pointIndex}`;
+      if (!state.selectedIds.has(pointKey) || added.has(pointKey)) continue;
+      added.add(pointKey);
       selectedRows.push(row);
     }
     if (!selectedRows.length) return;
@@ -659,6 +733,226 @@
       setStatus(error.message || 'Could not generate the UFT playlist.', true);
     } finally {
       elements.generate.disabled = state.selectedIds.size === 0;
+    }
+  });
+
+  const validEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+
+  const invalidateVerification = () => {
+    verificationRequestSequence += 1;
+    state.verifiedIdentity = null;
+    state.verifiedEmail = '';
+    elements.assignConfirm.disabled = true;
+    elements.assignIdentity.hidden = true;
+    elements.assignIdentity.replaceChildren();
+    elements.assignVerifyStatus.textContent = '';
+  };
+
+  const refreshRecentTesters = () => {
+    const optionFragment = document.createDocumentFragment();
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'Recently used testers';
+    optionFragment.appendChild(placeholder);
+    [...recentTesters.values()].forEach((identity) => {
+      const option = document.createElement('option');
+      option.value = identity.email;
+      option.textContent = `${identity.displayName} — ${identity.email}`;
+      optionFragment.appendChild(option);
+    });
+    elements.assignRecent.replaceChildren(optionFragment);
+  };
+
+  const checkAdoConnection = async () => {
+    try {
+      const response = await fetch('/api/setup/status', { cache: 'no-store' });
+      const status = await response.json().catch(() => ({}));
+      state.adoConnected = response.ok && status.adoConnected === true;
+    } catch {
+      state.adoConnected = false;
+    }
+    if (!state.adoConnected) recentTesters.clear();
+    refreshRecentTesters();
+    updateSelectionControls();
+  };
+
+  const selectedTargetRows = () => {
+    const targets = [];
+    for (const row of state.rows) {
+      const pointKey = row.testPointId != null ? String(row.testPointId) : `${row.testCaseId}:${row.pointIndex}`;
+      if (state.selectedIds.has(pointKey)) targets.push(row);
+    }
+    return targets;
+  };
+
+  const openAssignDialog = () => {
+    if (elements.assign.disabled) return;
+    const targets = selectedTargetRows();
+    if (!targets.length || targets.some((target) => target.testPointId == null)) {
+      setStatus('Selected Test Points are missing their Azure DevOps Test Point IDs. Reload the suite and try again.', true);
+      return;
+    }
+    state.assignmentRunning = false;
+    invalidateVerification();
+    elements.assignEmail.value = '';
+    elements.assignVerify.disabled = true;
+    elements.assignProgressPanel.hidden = true;
+    elements.assignProgress.value = 0;
+    elements.assignProgressText.textContent = '';
+    elements.assignResult.textContent = '';
+    elements.assignPlanInfo.textContent = `Test Plan: ${state.planId} · Test Suite: ${state.suiteName} (${state.suiteId})`;
+    const testCaseCount = new Set(targets.map((target) => String(target.testCaseId))).size;
+    elements.assignSelectionInfo.textContent = `${testCaseCount} test case(s) selected · ${targets.length} targeted Test Point(s)`;
+    refreshRecentTesters();
+    if (typeof elements.assignDialog.showModal === 'function') elements.assignDialog.showModal();
+    else elements.assignDialog.setAttribute('open', '');
+  };
+
+  elements.assign.addEventListener('click', openAssignDialog);
+
+  const updateVerifyButton = () => {
+    const email = elements.assignEmail.value.trim();
+    elements.assignVerify.disabled = state.assignmentRunning || !validEmail(email);
+  };
+
+  elements.assignEmail.addEventListener('input', () => {
+    elements.assignEmail.value = elements.assignEmail.value.trimStart();
+    invalidateVerification();
+    updateVerifyButton();
+  });
+
+  elements.assignRecent.addEventListener('change', () => {
+    const email = elements.assignRecent.value;
+    if (!email) return;
+    elements.assignEmail.value = email;
+    invalidateVerification();
+    updateVerifyButton();
+  });
+
+  const verifyTester = async () => {
+    const email = elements.assignEmail.value.trim();
+    if (!validEmail(email) || state.assignmentRunning) return;
+    const sequence = ++verificationRequestSequence;
+    invalidateVerification();
+    verificationRequestSequence = sequence;
+    state.verifiedEmail = '';
+    elements.assignVerify.disabled = true;
+    elements.assignVerifyStatus.textContent = 'Verifying Azure DevOps identity…';
+    try {
+      const data = await requestJson('/api/test-plans/verify-tester', {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      });
+      if (sequence !== verificationRequestSequence) return;
+      const identity = data.identity;
+      state.verifiedIdentity = identity;
+      state.verifiedEmail = email.toLowerCase();
+      recentTesters.set(email.toLowerCase(), identity);
+      refreshRecentTesters();
+      elements.assignVerifyStatus.textContent = 'Verified ADO identity';
+      elements.assignVerifyStatus.classList.add('ok');
+      elements.assignIdentity.hidden = false;
+      elements.assignIdentity.textContent = '';
+      const avatar = document.createElement('span');
+      avatar.className = 'assign-tester-avatar';
+      const initials = String(identity.displayName || identity.email || '?')
+        .split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
+      avatar.textContent = initials;
+      const details = document.createElement('span');
+      details.textContent = `${identity.displayName} — ${identity.email}`;
+      elements.assignIdentity.append(avatar, details);
+      elements.assignConfirm.disabled = false;
+    } catch (error) {
+      if (sequence !== verificationRequestSequence) return;
+      elements.assignVerifyStatus.textContent = error.message || 'Identity verification failed.';
+      elements.assignVerifyStatus.classList.add('error');
+      elements.assignConfirm.disabled = true;
+    } finally {
+      if (sequence === verificationRequestSequence) updateVerifyButton();
+    }
+  };
+
+  elements.assignVerify.addEventListener('click', verifyTester);
+  elements.assignEmail.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      verifyTester();
+    }
+  });
+
+  const closeAssignDialog = () => {
+    if (state.assignmentRunning) return;
+    if (typeof elements.assignDialog.close === 'function') elements.assignDialog.close();
+  };
+
+  elements.assignClose.addEventListener('click', closeAssignDialog);
+  elements.assignCancel.addEventListener('click', closeAssignDialog);
+  elements.assignDialog.addEventListener('cancel', (event) => {
+    if (state.assignmentRunning) event.preventDefault();
+  });
+
+  elements.assignConfirm.addEventListener('click', async () => {
+    const email = elements.assignEmail.value.trim();
+    if (!state.verifiedIdentity
+      || state.verifiedEmail !== email.toLowerCase()
+      || state.assignmentRunning) return;
+    const targets = selectedTargetRows();
+    if (!targets.length) return;
+
+    state.assignmentRunning = true;
+    elements.assign.disabled = true;
+    elements.assignConfirm.disabled = true;
+    elements.assignCancel.disabled = true;
+    elements.assignClose.disabled = true;
+    elements.assignVerify.disabled = true;
+    elements.assignEmail.disabled = true;
+    elements.assignRecent.disabled = true;
+    elements.assignProgressPanel.hidden = false;
+    elements.assignProgress.value = 0;
+    elements.assignProgressText.textContent = `Preparing assignment for ${targets.length} Test Point(s)…`;
+    elements.assignResult.textContent = '';
+
+    try {
+      for (let index = 0; index < targets.length; index += 1) {
+        const percent = Math.max(5, Math.round((index / targets.length) * 90));
+        elements.assignProgress.value = percent;
+        elements.assignProgressText.textContent = `Updating Test Point ${index + 1} of ${targets.length}…`;
+        if (index % 10 === 0) await sleepFrame();
+      }
+      const data = await requestJson('/api/test-plans/assign-tester', {
+        method: 'POST',
+        body: JSON.stringify({
+          planId: state.planId,
+          suiteId: state.suiteId,
+          email,
+          targets: targets.map((target) => ({
+            testPointId: target.testPointId,
+            testCaseId: target.testCaseId,
+            configurationId: target.configurationId,
+          })),
+        }),
+      });
+      elements.assignProgress.value = 100;
+      elements.assignProgressText.textContent = 'Assignment complete.';
+      elements.assignResult.textContent = data.message || 'Assignment completed.';
+      const identityLabel = data.identity?.displayName || data.identity?.email || email;
+      const assignedIds = new Set((data.assigned || []).map((item) => String(item.testPointId)));
+      for (const row of state.rows) {
+        if (assignedIds.has(String(row.testPointId))) row.tester = identityLabel;
+      }
+      renderRows();
+    } catch (error) {
+      elements.assignProgress.value = 100;
+      elements.assignProgressText.textContent = 'Assignment ended with an error.';
+      elements.assignResult.textContent = error.message || 'Assignment failed.';
+    } finally {
+      state.assignmentRunning = false;
+      elements.assignCancel.disabled = false;
+      elements.assignClose.disabled = false;
+      elements.assignEmail.disabled = false;
+      elements.assignRecent.disabled = false;
+      updateVerifyButton();
+      updateSelectionControls();
     }
   });
 
@@ -703,6 +997,8 @@
 
   updateSelectionControls();
   applyColumnWidths();
+  checkAdoConnection();
+  window.setInterval(checkAdoConnection, 5000);
 
   window.TestPlannerPlaylist = { buildUftPlaylistXml, plannerStatus, isSampleTitle, testMethodName };
 })();

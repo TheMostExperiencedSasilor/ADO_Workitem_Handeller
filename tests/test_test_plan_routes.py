@@ -117,7 +117,7 @@ def page(items, token=None):
 
 
 def point(case_id, name='', outcome='passed'):
-    return {'testCaseReference': {'id': case_id, 'name': name}, 'results': {'outcome': outcome}}
+    return {'id': 5000 + case_id, 'testCaseReference': {'id': case_id, 'name': name}, 'results': {'outcome': outcome}}
 
 
 def test_pagination_order_titles_and_config(config, monkeypatch):
@@ -143,7 +143,7 @@ def test_pagination_order_titles_and_config(config, monkeypatch):
     assert 'continuationToken' not in calls[0].kwargs['params']
     assert 'configured-org/configured%20project/' in calls[0].args[0]
     assert all(call.kwargs['headers'] == client.headers for call in calls)
-    assert set(rows[0]) == {'testCaseId', 'title', 'outcome', 'tester', 'order'}
+    assert set(rows[0]) == {'testCaseId', 'testPointId', 'title', 'outcome', 'tester', 'testerId', 'configurationId', 'configuration', 'order'}
 
 
 def test_missing_orders_preserve_api_order(config, monkeypatch):
@@ -247,3 +247,33 @@ def test_tester_is_assigned_point_identity(config, monkeypatch, identity, expect
     raw['results']['lastResultDetails'] = {'runBy': {'displayName': 'Someone else'}}
     monkeypatch.setattr(client, '_read_test_plan_pages', Mock(side_effect=[[raw], []]))
     assert client.read_test_points(1, 2)[0]['tester'] == expected
+
+
+def test_verify_tester_identity_exact_case_insensitive(config, monkeypatch):
+    response = Mock(status_code=200)
+    response.raise_for_status = Mock()
+    response.json = Mock(return_value={'value': [{
+        'originId': 'identity-guid',
+        'descriptor': 'aad.identity-guid',
+        'displayName': 'Jane Tester',
+        'mailAddress': 'Jane.Example@Example.test',
+        'subjectKind': 'user',
+    }]})
+    monkeypatch.setattr('services.ado_client.requests.get', Mock(return_value=response))
+    identity = AdoClient(config).verify_tester_identity(' jane.example@example.test ')
+    assert identity == {
+        'id': 'identity-guid',
+        'displayName': 'Jane Tester',
+        'email': 'Jane.Example@Example.test',
+        'descriptor': 'aad.identity-guid',
+    }
+
+
+def test_assign_tester_updates_only_selected_test_points(config, monkeypatch):
+    client = AdoClient(config)
+    patch = Mock(return_value=Mock(status_code=200, json=Mock(return_value={'id': 5001})))
+    patch.return_value.raise_for_status = Mock()
+    monkeypatch.setattr('services.ado_client.requests.patch', patch)
+    client.assign_test_point_tester(83602, 106867, 5001, 'identity-guid')
+    assert patch.call_args.args[0].endswith('/TestPoint/5001')
+    assert patch.call_args.kwargs['json'] == {'tester': {'id': 'identity-guid'}}
