@@ -202,6 +202,58 @@ class AdoClient:
             raise ValueError("Unexpected Azure DevOps test-point response.")
         return data
 
+    def assign_test_points_tester(
+        self,
+        plan_id: int,
+        suite_id: int,
+        point_ids: list[int],
+        identity_id: str,
+    ) -> dict[str, Any]:
+        unique_ids = list(dict.fromkeys(int(point_id) for point_id in point_ids if int(point_id) > 0))
+        if not unique_ids:
+            raise ValueError("At least one Test Point ID is required.")
+        if not isinstance(identity_id, str) or not identity_id.strip():
+            raise ValueError("A verified tester identity is required.")
+
+        response = requests.patch(
+            f"{self.base_url}/_apis/testplan/Plans/{int(plan_id)}/Suites/{int(suite_id)}"
+            "/TestPoint",
+            headers=self.json_headers,
+            params={
+                "api-version": self.config.ado_api_version,
+                "includePointDetails": "false",
+                "returnIdentityRef": "true",
+            },
+            json=[
+                {"id": point_id, "tester": {"id": identity_id.strip()}}
+                for point_id in unique_ids
+            ],
+            timeout=30,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        data = response.json()
+        if isinstance(data, dict) and isinstance(data.get("value"), list):
+            data = data["value"]
+        if not isinstance(data, list):
+            raise ValueError("Unexpected Azure DevOps bulk test-point response.")
+        return {"value": data, "requestedIds": unique_ids}
+
+    def verify_bulk_test_point_assignment(
+        self,
+        plan_id: int,
+        suite_id: int,
+        point_ids: list[int],
+    ) -> list[dict[str, Any]]:
+        requested = set(int(point_id) for point_id in point_ids)
+        points = self._read_test_plan_pages(
+            f"Plans/{int(plan_id)}/Suites/{int(suite_id)}/TestPoint"
+        )
+        return [
+            point for point in points
+            if point.get("id") is not None and int(point["id"]) in requested
+        ]
+
     def read_test_points(self, plan_id: int, suite_id: int) -> list[dict[str, Any]]:
         """Return one row per point (including multiple configurations per case)."""
         path = f"Plans/{plan_id}/Suites/{suite_id}"

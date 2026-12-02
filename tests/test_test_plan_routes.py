@@ -277,3 +277,129 @@ def test_assign_tester_updates_only_selected_test_points(config, monkeypatch):
     client.assign_test_point_tester(83602, 106867, 5001, 'identity-guid')
     assert patch.call_args.args[0].endswith('/TestPoint/5001')
     assert patch.call_args.kwargs['json'] == {'tester': {'id': 'identity-guid'}}
+
+
+def test_bulk_assign_204_uses_one_patch(config, monkeypatch):
+    client = AdoClient(config)
+    point_ids = list(range(6001, 6205))
+    patch = Mock(return_value=Mock(
+        status_code=200,
+        json=Mock(return_value=[
+            {'id': point_id, 'tester': {'id': 'identity-guid'}}
+            for point_id in point_ids
+        ]),
+    ))
+    patch.return_value.raise_for_status = Mock()
+    monkeypatch.setattr('services.ado_client.requests.patch', patch)
+
+    result = client.assign_test_points_tester(218969, 218977, point_ids, 'identity-guid')
+
+    assert len(patch.call_args_list) == 1
+    assert patch.call_args.args[0].endswith('/TestPoint')
+    assert len(patch.call_args.kwargs['json']) == 204
+    assert result['requestedIds'] == point_ids
+    assert len(result['value']) == 204
+
+
+def test_bulk_assign_deduplicates_point_ids(config, monkeypatch):
+    client = AdoClient(config)
+    patch = Mock(return_value=Mock(
+        status_code=200,
+        json=Mock(return_value=[
+            {'id': 6001, 'tester': {'id': 'identity-guid'}},
+        ]),
+    ))
+    patch.return_value.raise_for_status = Mock()
+    monkeypatch.setattr('services.ado_client.requests.patch', patch)
+
+    client.assign_test_points_tester(
+        218969, 218977, [6001, 6001, 6002], 'identity-guid',
+    )
+
+    assert patch.call_args.kwargs['json'] == [
+        {'id': 6001, 'tester': {'id': 'identity-guid'}},
+        {'id': 6002, 'tester': {'id': 'identity-guid'}},
+    ]
+
+
+def test_assign_route_204_points_uses_one_bulk_update_and_no_relookup(config, monkeypatch):
+    client_post = create_app().test_client()
+    verify = Mock(return_value={
+        'id': 'identity-guid',
+        'displayName': 'Jane Tester',
+        'email': 'jane@example.test',
+        'descriptor': 'aad.identity-guid',
+    })
+    monkeypatch.setattr(AdoClient, 'verify_tester_identity', verify)
+    verify_response = client_post.post(
+        '/api/test-plans/verify-tester',
+        json={'email': 'jane@example.test'},
+    )
+    assert verify_response.status_code == 200
+
+    point_ids = list(range(6001, 6205))
+    bulk = Mock(return_value={
+        'value': [
+            {'id': point_id, 'tester': {'id': 'identity-guid'}}
+            for point_id in point_ids
+        ],
+        'requestedIds': point_ids,
+    })
+    suite_read = Mock(side_effect=AssertionError('suite read must not occur'))
+    monkeypatch.setattr(AdoClient, 'assign_test_points_tester', bulk)
+    monkeypatch.setattr(AdoClient, 'read_test_points', suite_read)
+
+    response = client_post.post('/api/test-plans/assign-tester', json={
+        'planId': 218969,
+        'suiteId': 218977,
+        'email': 'jane@example.test',
+        'identityId': 'identity-guid',
+        'targets': [
+            {'testPointId': point_id, 'testCaseId': 1000 + index}
+            for index, point_id in enumerate(point_ids)
+        ],
+    })
+
+    assert response.status_code == 200
+    assert len(bulk.call_args_list) == 1
+    assert len(bulk.call_args.args[2]) == 204
+    assert bulk.call_args.args[3] == 'identity-guid'
+    assert response.json['counts']['targeted'] == 204
+    assert response.json['counts']['assigned'] == 204
+    assert response.json['counts']['alreadyAssigned'] == 0
+    verify.assert_called_once_with('jane@example.test')
+    suite_read.assert_not_called()
+
+
+def test_assign_route_skips_points_already_assigned(config, monkeypatch):
+    client_post = create_app().test_client()
+    monkeypatch.setattr(AdoClient, 'verify_tester_identity', Mock(return_value={
+        'id': 'identity-guid',
+        'displayName': 'Jane Tester',
+        'email': 'jane@example.test',
+        'descriptor': 'aad.identity-guid',
+    }))
+    assert client_post.post(
+        '/api/test-plans/verify-tester',
+        json={'email': 'jane@example.test'},
+    ).status_code == 200
+    bulk = Mock(side_effect=AssertionError('bulk PATCH must not occur'))
+    monkeypatch.setattr(AdoClient, 'assign_test_points_tester', bulk)
+
+    response = client_post.post('/api/test-plans/assign-tester', json={
+        'planId': 218969,
+        'suiteId': 218977,
+        'email': 'jane@example.test',
+        'identityId': 'identity-guid',
+        'targets': [
+            {'testPointId': 6001, 'testCaseId': 1001, 'currentTesterId': 'identity-guid'},
+            {'testPointId': 6001, 'testCaseId': 1001, 'currentTesterId': 'identity-guid'},
+        ],
+    })
+
+    assert response.status_code == 200
+    assert response.json['counts']['targeted'] == 1
+    assert response.json['counts']['alreadyAssigned'] == 1
+    assert response.json['counts']['assigned'] == 0
+    assert response.json['diagnostics']['patchRequests'] == 0
+    bulk.assert_not_called()

@@ -642,6 +642,7 @@
           status: plannerStatus(point.outcome),
           productArea: item.productArea || '',
           tester: point.tester || '',
+          testerId: point.testerId || null,
           automationTestTool: item.automationTestTool || '',
           pointIndex: index,
         };
@@ -896,8 +897,18 @@
     if (!state.verifiedIdentity
       || state.verifiedEmail !== email.toLowerCase()
       || state.assignmentRunning) return;
-    const targets = selectedTargetRows();
-    if (!targets.length) return;
+    const snapshot = selectedTargetRows().map((target) => ({
+      testPointId: target.testPointId,
+      testCaseId: target.testCaseId,
+      configurationId: target.configurationId,
+      currentTesterId: target.testerId,
+    }));
+    if (!snapshot.length) return;
+    const assignmentContext = {
+      planId: state.planId,
+      suiteId: state.suiteId,
+    };
+    const started = performance.now();
 
     state.assignmentRunning = true;
     elements.assign.disabled = true;
@@ -908,39 +919,52 @@
     elements.assignEmail.disabled = true;
     elements.assignRecent.disabled = true;
     elements.assignProgressPanel.hidden = false;
-    elements.assignProgress.value = 0;
-    elements.assignProgressText.textContent = `Preparing assignment for ${targets.length} Test Point(s)…`;
+    elements.assignProgress.removeAttribute('value');
+    elements.assignProgressText.textContent = `Assigning tester to ${snapshot.length} Test Point(s)…`;
     elements.assignResult.textContent = '';
 
     try {
-      for (let index = 0; index < targets.length; index += 1) {
-        const percent = Math.max(5, Math.round((index / targets.length) * 90));
-        elements.assignProgress.value = percent;
-        elements.assignProgressText.textContent = `Updating Test Point ${index + 1} of ${targets.length}…`;
-        if (index % 10 === 0) await sleepFrame();
-      }
       const data = await requestJson('/api/test-plans/assign-tester', {
         method: 'POST',
         body: JSON.stringify({
-          planId: state.planId,
-          suiteId: state.suiteId,
+          planId: assignmentContext.planId,
+          suiteId: assignmentContext.suiteId,
           email,
-          targets: targets.map((target) => ({
-            testPointId: target.testPointId,
-            testCaseId: target.testCaseId,
-            configurationId: target.configurationId,
-          })),
+          identityId: state.verifiedIdentity.id,
+          targets: snapshot,
         }),
       });
       elements.assignProgress.value = 100;
-      elements.assignProgressText.textContent = 'Assignment complete.';
-      elements.assignResult.textContent = data.message || 'Assignment completed.';
+      elements.assignProgressText.textContent = 'Updating Test Planner…';
       const identityLabel = data.identity?.displayName || data.identity?.email || email;
-      const assignedIds = new Set((data.assigned || []).map((item) => String(item.testPointId)));
+      const updatedIds = new Set([
+        ...(data.assigned || []).map((item) => String(item.testPointId)),
+        ...(data.alreadyAssigned || []).map((item) => String(item.testPointId)),
+      ]);
       for (const row of state.rows) {
-        if (assignedIds.has(String(row.testPointId))) row.tester = identityLabel;
+        if (updatedIds.has(String(row.testPointId))) {
+          row.tester = identityLabel;
+          row.testerId = state.verifiedIdentity.id;
+        }
       }
       renderRows();
+      const elapsedMs = Math.max(0, Math.round(performance.now() - started));
+      const counts = data.counts || {
+        targeted: snapshot.length,
+        assigned: (data.assigned || []).length,
+        alreadyAssigned: (data.alreadyAssigned || []).length,
+        failed: (data.failed || []).length,
+        unverified: (data.unverified || []).length,
+      };
+      elements.assignProgressText.textContent = 'Assignment completed.';
+      elements.assignResult.textContent =
+        `${data.message || 'Assignment completed.'}\n\n`
+        + `Targeted: ${counts.targeted ?? snapshot.length}\n`
+        + `Assigned: ${counts.assigned ?? 0}\n`
+        + `Already assigned: ${counts.alreadyAssigned ?? 0}\n`
+        + `Failed: ${counts.failed ?? 0}\n`
+        + `Unverified: ${counts.unverified ?? 0}\n`
+        + `Elapsed time: ${elapsedMs} ms`;
     } catch (error) {
       elements.assignProgress.value = 100;
       elements.assignProgressText.textContent = 'Assignment ended with an error.';

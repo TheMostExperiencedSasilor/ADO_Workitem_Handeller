@@ -167,6 +167,8 @@ In **Test Results → Test Planner**, load a Test Plan URL and select one or mor
 
 Selections are keyed by Test Point ID, so the same Test Case in multiple suites or configurations remains distinct. The assignment modal reports the selected Test Case count and targeted Test Point count, shows assignment progress, and retains recently verified testers only for the current browser session. Switching organizations or reconnecting a new ADO session invalidates that cache.
 
+For assignment performance, the confirmed operation uses one bulk Azure DevOps Test Point PATCH request for a suite and reuses the verified identity. It does not repeat identity verification or perform a full suite reload. Complete PATCH responses are confirmed directly; incomplete responses trigger one bulk verification read.
+
 ## Test Case browser
 
 Connect to ADO on Setup, then open **Work Items → Test Case**. Search is scoped to the connected project and `Test Case` work item type.
