@@ -117,6 +117,143 @@ class AdoClient:
             raise ValueError("Invalid Azure DevOps test suite response.")
         return name.strip()
 
+    def verify_tester_identity(self, email: str) -> dict[str, Any]:
+        normalized = email.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized):
+            raise ValueError("Enter a valid tester email address.")
+
+        response = requests.get(
+            f"https://vssps.dev.azure.com/{self.config.ado_organization}/"
+            f"_apis/graph/users",
+            headers=self.headers,
+            params={"api-version": "7.1-preview.1", "search": normalized},
+            timeout=30,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        data = response.json()
+        values = data.get("value", []) if isinstance(data, dict) else []
+        if not isinstance(values, list):
+            raise ValueError("Invalid Azure DevOps identity response.")
+
+        matches = []
+        for item in values:
+            if not isinstance(item, dict):
+                continue
+            candidates = (
+                item.get("mailAddress"),
+                item.get("principalName"),
+                item.get("uniqueName"),
+            )
+            if any(
+                isinstance(candidate, str) and candidate.strip().lower() == normalized
+                for candidate in candidates
+            ):
+                matches.append(item)
+
+        if not matches:
+            raise LookupError("No Azure DevOps identity found for this email address.")
+        if len(matches) > 1:
+            raise LookupError("Multiple Azure DevOps identities match this email address.")
+
+        identity = matches[0]
+        subject_kind = str(identity.get("subjectKind") or "").lower()
+        descriptor = str(identity.get("descriptor") or "").lower()
+        if subject_kind in {"group", "aadgroup", "vssgp"} or descriptor.startswith(("aadgp.", "vssgp.")):
+            raise LookupError("The matching identity is a group, not an individual tester.")
+        if identity.get("isDeleted") is True or identity.get("disabled") is True:
+            raise LookupError("The matching Azure DevOps identity is inactive.")
+
+        identity_id = identity.get("originId") or identity.get("descriptor") or identity.get("principalName")
+        if not isinstance(identity_id, str) or not identity_id.strip():
+            raise ValueError("Azure DevOps returned an identity without a usable ID.")
+        display_name = identity.get("displayName") or identity.get("principalName") or normalized
+        email_address = identity.get("mailAddress") or identity.get("principalName") or normalized
+        return {
+            "id": identity_id.strip(),
+            "displayName": str(display_name).strip(),
+            "email": str(email_address).strip(),
+            "descriptor": identity.get("descriptor"),
+        }
+
+    def assign_test_point_tester(
+        self,
+        plan_id: int,
+        suite_id: int,
+        point_id: int,
+        identity_id: str,
+    ) -> dict[str, Any]:
+        if int(point_id) <= 0:
+            raise ValueError("Test Point ID must be a positive integer.")
+        if not isinstance(identity_id, str) or not identity_id.strip():
+            raise ValueError("A verified tester identity is required.")
+        response = requests.patch(
+            f"{self.base_url}/_apis/testplan/Plans/{int(plan_id)}/Suites/{int(suite_id)}"
+            f"/TestPoint/{int(point_id)}",
+            headers=self.json_headers,
+            params={"api-version": self.config.ado_api_version},
+            json={"tester": {"id": identity_id.strip()}},
+            timeout=30,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError("Unexpected Azure DevOps test-point response.")
+        return data
+
+    def assign_test_points_tester(
+        self,
+        plan_id: int,
+        suite_id: int,
+        point_ids: list[int],
+        identity_id: str,
+    ) -> dict[str, Any]:
+        unique_ids = list(dict.fromkeys(int(point_id) for point_id in point_ids if int(point_id) > 0))
+        if not unique_ids:
+            raise ValueError("At least one Test Point ID is required.")
+        if not isinstance(identity_id, str) or not identity_id.strip():
+            raise ValueError("A verified tester identity is required.")
+
+        response = requests.patch(
+            f"{self.base_url}/_apis/testplan/Plans/{int(plan_id)}/Suites/{int(suite_id)}"
+            "/TestPoint",
+            headers=self.json_headers,
+            params={
+                "api-version": self.config.ado_api_version,
+                "includePointDetails": "false",
+                "returnIdentityRef": "true",
+            },
+            json=[
+                {"id": point_id, "tester": {"id": identity_id.strip()}}
+                for point_id in unique_ids
+            ],
+            timeout=30,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        data = response.json()
+        if isinstance(data, dict) and isinstance(data.get("value"), list):
+            data = data["value"]
+        if not isinstance(data, list):
+            raise ValueError("Unexpected Azure DevOps bulk test-point response.")
+        return {"value": data, "requestedIds": unique_ids}
+
+    def verify_bulk_test_point_assignment(
+        self,
+        plan_id: int,
+        suite_id: int,
+        point_ids: list[int],
+    ) -> list[dict[str, Any]]:
+        requested = set(int(point_id) for point_id in point_ids)
+        points = self._read_test_plan_pages(
+            f"Plans/{int(plan_id)}/Suites/{int(suite_id)}/TestPoint"
+        )
+        return [
+            point for point in points
+            if point.get("id") is not None and int(point["id"]) in requested
+        ]
+
     def read_test_points(self, plan_id: int, suite_id: int) -> list[dict[str, Any]]:
         """Return one row per point (including multiple configurations per case)."""
         path = f"Plans/{plan_id}/Suites/{suite_id}"
@@ -137,17 +274,29 @@ class AdoClient:
         for point in points:
             reference = point["testCaseReference"]
             case_id = int(reference["id"])
+            point_id = point.get("id")
             raw_outcome = (point.get("results") or {}).get("outcome") or "unspecified"
             outcome = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", raw_outcome).replace("_", " ").title()
             if outcome in {"None", "Not Executed", "Not Run"}:
                 outcome = "Not Run"
             tester = point.get("tester") or {}
             tester_name = (tester.get("displayName") or tester.get("uniqueName") or "") if isinstance(tester, dict) else str(tester)
+            configuration = point.get("configuration") or {}
+            configuration_id = configuration.get("id") if isinstance(configuration, dict) else None
+            configuration_name = (
+                configuration.get("name") or configuration.get("id") or ""
+                if isinstance(configuration, dict)
+                else str(configuration)
+            )
             rows.append({
                 "testCaseId": case_id,
+                "testPointId": int(point_id) if point_id is not None else None,
                 "title": reference.get("name") or "",
                 "outcome": outcome,
                 "tester": tester_name,
+                "testerId": tester.get("id") if isinstance(tester, dict) else None,
+                "configurationId": configuration_id,
+                "configuration": str(configuration_name),
                 "order": orders.get(case_id),
             })
 

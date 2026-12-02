@@ -10,6 +10,7 @@ A lightweight Python + HTML/CSS/JavaScript assistant for Azure DevOps work items
 - Chat through GitHub Copilot using a session-only GitHub PAT, account-provided models, conversation history, and optional ADO work-item attachments.
 - Test Results workspace with Summary, Test Planner, Result Tracker, and Charts.
 - Test Planner can select ADO test cases and generate Visual Studio UFT `.playlist` files directly in the web app.
+- Test Planner can assign or reassign the actual Azure DevOps Test Point tester for one or multiple selected points.
 - Result Tracker supports editable result grids, JSON save/open, Excel export, ADO Test Run publishing, and optional OTE workbook transfer.
 - Includes a floating AI chatbox in the frontend.
 - Includes a local Setup page for Azure DevOps connection settings.
@@ -157,6 +158,16 @@ ADO_PROJECT=your-project
 ## Security Rule
 
 Never put credentials in frontend source, browser storage, JSON exports, or logs. Both the ADO PAT and the Copilot PAT entered on Setup are kept in backend process memory only. Status endpoints never return them; password fields clear after successful connection. This app is intended for a local, single-user machine.
+
+## Test Case browser
+
+## Test Planner tester assignment
+
+In **Test Results → Test Planner**, load a Test Plan URL and select one or more test-point rows. **Assign Tester** verifies the entered email against the connected Azure DevOps organization and requires successful, unambiguous identity resolution before assignment. The Confirm action updates the native Azure DevOps Test Point tester through the Test Plan/Suite/Test Point APIs; it does not change `System.AssignedTo` on the Test Case work item.
+
+Selections are keyed by Test Point ID, so the same Test Case in multiple suites or configurations remains distinct. The assignment modal reports the selected Test Case count and targeted Test Point count, shows assignment progress, and retains recently verified testers only for the current browser session. Switching organizations or reconnecting a new ADO session invalidates that cache.
+
+For assignment performance, the confirmed operation uses one bulk Azure DevOps Test Point PATCH request for a suite and reuses the verified identity. It does not repeat identity verification or perform a full suite reload. Complete PATCH responses are confirmed directly; incomplete responses trigger one bulk verification read.
 
 ## Test Case browser
 

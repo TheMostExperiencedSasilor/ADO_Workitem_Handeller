@@ -19,17 +19,24 @@ class RuntimeAdoSession:
 
 _lock = RLock()
 _session: RuntimeAdoSession | None = None
+_session_generation = 0
 
 
 def clear_ado_session() -> None:
-    global _session
+    global _session, _session_generation
     with _lock:
         _session = None
+        _session_generation += 1
 
 
 def ado_session_connected() -> bool:
     with _lock:
         return _session is not None
+
+
+def ado_session_generation() -> int:
+    with _lock:
+        return _session_generation
 
 
 def set_ado_session(
@@ -38,7 +45,7 @@ def set_ado_session(
     pat: str,
     api_version: str,
 ) -> None:
-    global _session
+    global _session, _session_generation
     if not organization.strip() or not project.strip() or not pat.strip():
         raise ValueError("ADO organization, project and PAT are required.")
     with _lock:
@@ -48,6 +55,7 @@ def set_ado_session(
             pat=pat.strip(),
             api_version=api_version.strip() or "7.1",
         )
+        _session_generation += 1
 
 
 def connect_ado_session(organization: str, project: str, pat: str) -> dict:
