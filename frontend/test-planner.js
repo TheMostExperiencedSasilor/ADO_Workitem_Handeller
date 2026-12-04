@@ -29,10 +29,14 @@
     assignmentRunning: false,
     verifiedIdentity: null,
     verifiedEmail: '',
+    sessionGeneration: null,
+    connectedGeneration: null,
   };
 
   const recentTesters = new Map();
   let verificationRequestSequence = 0;
+  let retryAssignment = null;
+  let connectionCheckSequence = 0;
 
   const plannerTab = document.querySelector('#testResultsPlannerTab');
   const plannerPanel = document.querySelector('#testResultsPlannerPanel');
@@ -278,6 +282,7 @@
         <p id="assignTesterResult" class="assign-tester-result" role="status" aria-live="polite"></p>
         <div class="assign-tester-actions">
           <button id="assignTesterCancelButton" type="button" class="secondary-button">Cancel</button>
+          <button id="assignTesterRetryButton" type="button" class="secondary-button" hidden>Retry unresolved</button>
           <button id="assignTesterConfirmButton" type="button" disabled>Confirm Assignment</button>
         </div>
       </div>
@@ -322,6 +327,7 @@
     assignClose: plannerPanel.querySelector('#assignTesterCloseButton'),
     assignCancel: plannerPanel.querySelector('#assignTesterCancelButton'),
     assignConfirm: plannerPanel.querySelector('#assignTesterConfirmButton'),
+    assignRetry: plannerPanel.querySelector('#assignTesterRetryButton'),
     assignEmail: plannerPanel.querySelector('#assignTesterEmail'),
     assignRecent: plannerPanel.querySelector('#assignTesterRecent'),
     assignVerify: plannerPanel.querySelector('#assignTesterVerifyButton'),
@@ -474,7 +480,8 @@
     elements.generate.disabled = state.selectedIds.size === 0;
     elements.assign.disabled = state.selectedIds.size === 0
       || state.assignmentRunning
-      || state.adoConnected !== true;
+      || state.adoConnected !== true
+      || state.sessionGeneration !== state.connectedGeneration;
     elements.selectedCount.textContent = `${state.selectedIds.size} selected`;
     applyColumnWidths();
   };
@@ -485,7 +492,7 @@
       && includes(row.title, filters.title.value)
       && (!filters.status.value || row.status === filters.status.value)
       && includes(row.productArea, filters.productArea.value)
-      && includes(row.tester || 'Unassigned', filters.tester.value)
+      && includes(window.TestSuiteState?.testerLabel(row) || row.tester || 'Unassigned', filters.tester.value)
       && (!filters.automationTestTool.value || row.automationTestTool === filters.automationTestTool.value);
   };
 
@@ -513,7 +520,8 @@
       selectionCell.appendChild(checkbox);
       tr.appendChild(selectionCell);
 
-      const values = [row.testCaseId, row.title, row.status, row.productArea || '', row.tester || 'Unassigned', row.automationTestTool || ''];
+      const values = [row.testCaseId, row.title, row.status, row.productArea || '',
+        window.TestSuiteState?.testerLabel(row) || row.tester || 'Unassigned', row.automationTestTool || ''];
       values.forEach((value, index) => {
         const td = document.createElement('td');
         if (index === 2) {
@@ -606,7 +614,7 @@
 
   elements.form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (elements.load.disabled) return;
+    if (elements.load.disabled || state.assignmentRunning) return;
 
     elements.load.disabled = true;
     elements.results.hidden = true;
@@ -631,6 +639,7 @@
       state.planId = suite.planId;
       state.suiteId = suite.suiteId;
       state.suiteName = suite.suiteName;
+      state.sessionGeneration = suite.sessionGeneration;
       state.rows = suite.testPoints.map((point, index) => {
         const item = metadata.get(String(point.testCaseId)) || {};
         return {
@@ -643,6 +652,7 @@
           productArea: item.productArea || '',
           tester: point.tester || '',
           testerId: point.testerId || null,
+          testerKnown: point.testerKnown,
           automationTestTool: item.automationTestTool || '',
           pointIndex: index,
         };
@@ -653,6 +663,7 @@
       renderSummary();
       elements.results.hidden = false;
       setStatus(suite.message || 'Test suite loaded.');
+      window.TestSuiteState?.publish('planner', suite);
       elements.url.value = '';
     } catch (error) {
       setStatus(error.message || 'Unable to load the test suite.', true);
@@ -747,6 +758,9 @@
     elements.assignIdentity.hidden = true;
     elements.assignIdentity.replaceChildren();
     elements.assignVerifyStatus.textContent = '';
+    elements.assignVerifyStatus.classList.remove('ok', 'error');
+    retryAssignment = null;
+    elements.assignRetry.hidden = true;
   };
 
   const refreshRecentTesters = () => {
@@ -765,17 +779,41 @@
   };
 
   const checkAdoConnection = async () => {
+    const sequence = ++connectionCheckSequence;
     try {
       const response = await fetch('/api/setup/status', { cache: 'no-store' });
       const status = await response.json().catch(() => ({}));
+      if (sequence !== connectionCheckSequence) return;
       state.adoConnected = response.ok && status.adoConnected === true;
+      if (!state.adoConnected || state.connectedGeneration !== status.sessionGeneration) {
+        state.connectedGeneration = status.sessionGeneration;
+        recentTesters.clear();
+        invalidateVerification();
+        window.TestSuiteState?.clear();
+      }
     } catch {
+      if (sequence !== connectionCheckSequence) return;
       state.adoConnected = false;
     }
-    if (!state.adoConnected) recentTesters.clear();
+    if (!state.adoConnected) {
+      recentTesters.clear();
+      invalidateVerification();
+    }
     refreshRecentTesters();
     updateSelectionControls();
   };
+  window.addEventListener?.('ado-connection-changed', (event) => {
+    if (event.detail.connected) {
+      checkAdoConnection();
+    } else {
+      connectionCheckSequence += 1;
+      state.adoConnected = false;
+      recentTesters.clear();
+      invalidateVerification();
+      window.TestSuiteState?.clear();
+      updateSelectionControls();
+    }
+  });
 
   const selectedTargetRows = () => {
     const targets = [];
@@ -833,9 +871,8 @@
   const verifyTester = async () => {
     const email = elements.assignEmail.value.trim();
     if (!validEmail(email) || state.assignmentRunning) return;
-    const sequence = ++verificationRequestSequence;
     invalidateVerification();
-    verificationRequestSequence = sequence;
+    const sequence = ++verificationRequestSequence;
     state.verifiedEmail = '';
     elements.assignVerify.disabled = true;
     elements.assignVerifyStatus.textContent = 'Verifying Azure DevOps identity…';
@@ -845,6 +882,9 @@
         body: JSON.stringify({ email }),
       });
       if (sequence !== verificationRequestSequence) return;
+      if (data.sessionGeneration !== state.sessionGeneration) {
+        throw new Error('ADO session changed. Reload the suite before assignment.');
+      }
       const identity = data.identity;
       state.verifiedIdentity = identity;
       state.verifiedEmail = email.toLowerCase();
@@ -892,12 +932,14 @@
     if (state.assignmentRunning) event.preventDefault();
   });
 
-  elements.assignConfirm.addEventListener('click', async () => {
+  const performAssignment = async (retryTargets = null) => {
     const email = elements.assignEmail.value.trim();
     if (!state.verifiedIdentity
       || state.verifiedEmail !== email.toLowerCase()
+      || !state.adoConnected
+      || state.sessionGeneration !== state.connectedGeneration
       || state.assignmentRunning) return;
-    const snapshot = selectedTargetRows().map((target) => ({
+    const snapshot = (retryTargets || selectedTargetRows()).map((target) => ({
       testPointId: target.testPointId,
       testCaseId: target.testCaseId,
       configurationId: target.configurationId,
@@ -907,10 +949,14 @@
     const assignmentContext = {
       planId: state.planId,
       suiteId: state.suiteId,
+      sessionGeneration: state.sessionGeneration,
     };
+    const identity = { ...state.verifiedIdentity };
     const started = performance.now();
 
     state.assignmentRunning = true;
+    elements.assignRetry.disabled = true;
+    elements.assignRetry.hidden = true;
     elements.assign.disabled = true;
     elements.assignConfirm.disabled = true;
     elements.assignCancel.disabled = true;
@@ -920,7 +966,7 @@
     elements.assignRecent.disabled = true;
     elements.assignProgressPanel.hidden = false;
     elements.assignProgress.removeAttribute('value');
-    elements.assignProgressText.textContent = `Assigning tester to ${snapshot.length} Test Point(s)…`;
+    elements.assignProgressText.textContent = `Assigning and verifying ${snapshot.length} Test Point(s) against Azure DevOps…`;
     elements.assignResult.textContent = '';
 
     try {
@@ -930,24 +976,28 @@
           planId: assignmentContext.planId,
           suiteId: assignmentContext.suiteId,
           email,
-          identityId: state.verifiedIdentity.id,
+          identityId: identity.id,
+          sessionGeneration: assignmentContext.sessionGeneration,
           targets: snapshot,
         }),
       });
       elements.assignProgress.value = 100;
       elements.assignProgressText.textContent = 'Updating Test Planner…';
-      const identityLabel = data.identity?.displayName || data.identity?.email || email;
-      const updatedIds = new Set([
-        ...(data.assigned || []).map((item) => String(item.testPointId)),
-        ...(data.alreadyAssigned || []).map((item) => String(item.testPointId)),
-      ]);
-      for (const row of state.rows) {
-        if (updatedIds.has(String(row.testPointId))) {
-          row.tester = identityLabel;
-          row.testerId = state.verifiedIdentity.id;
+      const actual = new Map(data.testPoints.map((point) => [String(point.testPointId), point]));
+      for (const item of data.unverified) {
+        if (!actual.has(String(item.testPointId))) {
+          const previous = window.TestSuiteState?.get(assignmentContext)?.testPoints
+            .find((point) => String(point.testPointId) === String(item.testPointId));
+          if (previous) actual.set(String(item.testPointId), { ...previous, testerKnown: false });
         }
       }
-      renderRows();
+      const uiStarted = performance.now();
+      if (state.adoConnected && state.connectedGeneration === assignmentContext.sessionGeneration) {
+        window.TestSuiteState?.publish('assignment', {
+          ...data, testPoints: [...actual.values()],
+        }, true);
+      }
+      console.info('[AssignTester]', { ...data.diagnostics, uiUpdateMs: Math.round(performance.now() - uiStarted) });
       const elapsedMs = Math.max(0, Math.round(performance.now() - started));
       const counts = data.counts || {
         targeted: snapshot.length,
@@ -964,20 +1014,59 @@
         + `Already assigned: ${counts.alreadyAssigned ?? 0}\n`
         + `Failed: ${counts.failed ?? 0}\n`
         + `Unverified: ${counts.unverified ?? 0}\n`
-        + `Elapsed time: ${elapsedMs} ms`;
+        + `Elapsed time: ${elapsedMs} ms`
+        + [...new Set([...data.failed, ...data.unverified].map((item) => item.error).filter(Boolean))]
+          .map((message) => `\n${message}`).join('');
+      const unresolved = new Set([...data.failed, ...data.unverified].map((item) => String(item.testPointId)));
+      retryAssignment = snapshot.filter((item) => unresolved.has(String(item.testPointId)));
+      elements.assignRetry.hidden = retryAssignment.length === 0
+        || !state.adoConnected || !state.verifiedIdentity
+        || state.connectedGeneration !== assignmentContext.sessionGeneration;
     } catch (error) {
       elements.assignProgress.value = 100;
       elements.assignProgressText.textContent = 'Assignment ended with an error.';
-      elements.assignResult.textContent = error.message || 'Assignment failed.';
+      elements.assignResult.textContent = `${error.message || 'Assignment failed.'}\n`
+        + `Targeted: ${snapshot.length}\nUnverified: ${snapshot.length}\n`
+        + `Elapsed time: ${Math.round(performance.now() - started)} ms`;
+      if (state.adoConnected && state.connectedGeneration === assignmentContext.sessionGeneration) {
+        const targetedIds = new Set(snapshot.map((point) => String(point.testPointId)));
+        const previous = window.TestSuiteState?.get(assignmentContext);
+        if (previous) window.TestSuiteState.publish('assignment', {
+          ...assignmentContext,
+          testPoints: previous.testPoints.filter((point) => targetedIds.has(String(point.testPointId)))
+            .map((point) => ({ ...point, testerKnown: false })),
+        }, true);
+      }
     } finally {
       state.assignmentRunning = false;
       elements.assignCancel.disabled = false;
       elements.assignClose.disabled = false;
       elements.assignEmail.disabled = false;
       elements.assignRecent.disabled = false;
+      elements.assignRetry.disabled = false;
       updateVerifyButton();
       updateSelectionControls();
     }
+  };
+  elements.assignConfirm.addEventListener('click', () => performAssignment());
+  elements.assignRetry.addEventListener('click', () => {
+    if (retryAssignment?.length) return performAssignment(retryAssignment);
+  });
+
+  window.TestSuiteState?.subscribe('planner', (suite) => {
+    if (suite.planId !== state.planId || suite.suiteId !== state.suiteId
+        || suite.sessionGeneration !== state.sessionGeneration) return;
+    const fresh = new Map(suite.testPoints.map((point) => [String(point.testPointId), point]));
+    for (const row of state.rows) {
+      const point = fresh.get(String(row.testPointId));
+      if (!point) continue;
+      row.tester = point.tester;
+      row.testerId = point.testerId;
+      row.testerKnown = point.testerKnown;
+      row.status = plannerStatus(point.outcome);
+    }
+    renderRows();
+    renderSummary();
   });
 
   elements.openPreview.addEventListener('click', () => {
@@ -1025,4 +1114,7 @@
   window.setInterval(checkAdoConnection, 5000);
 
   window.TestPlannerPlaylist = { buildUftPlaylistXml, plannerStatus, isSampleTitle, testMethodName };
+  window.TestPlannerSuiteContext = () => ({
+    planId: state.planId, suiteId: state.suiteId, sessionGeneration: state.sessionGeneration,
+  });
 })();

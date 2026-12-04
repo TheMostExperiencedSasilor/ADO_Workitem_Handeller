@@ -11,12 +11,17 @@ from config import AppConfig
 from routes.test_plan_routes import parse_test_plan_url
 from services.ado_client import AdoClient
 from services.ado_session import clear_ado_session, set_ado_session
+from services.ado_session import ado_session_generation
 
 URL = "https://dev.azure.com/aspentechnology/AspenTech%20SAFe/_testPlans/execute?planId=83602&suiteId=106867"
+GUID = "62a9f1bd-6a09-6642-93a0-01d15fd46498"
 
 
 @pytest.fixture
 def config(monkeypatch):
+    # Keep the existing HTTP mocks usable through the assignment's pooled session.
+    monkeypatch.setattr(requests.Session, 'get', lambda self, *args, **kwargs: requests.get(*args, **kwargs))
+    monkeypatch.setattr(requests.Session, 'patch', lambda self, *args, **kwargs: requests.patch(*args, **kwargs))
     for name, value in {"ADO_ORGANIZATION": "configured-org", "ADO_PROJECT": "configured project", "ADO_PAT": "unit-test-secret"}.items():
         monkeypatch.setenv(name, value)
     value = AppConfig.from_env()
@@ -143,7 +148,10 @@ def test_pagination_order_titles_and_config(config, monkeypatch):
     assert 'continuationToken' not in calls[0].kwargs['params']
     assert 'configured-org/configured%20project/' in calls[0].args[0]
     assert all(call.kwargs['headers'] == client.headers for call in calls)
-    assert set(rows[0]) == {'testCaseId', 'testPointId', 'title', 'outcome', 'tester', 'testerId', 'configurationId', 'configuration', 'order'}
+    assert set(rows[0]) == {
+        'testCaseId', 'testPointId', 'title', 'outcome', 'outcomeKnown', 'tester', 'testerId',
+        'testerKnown', 'configurationId', 'configuration', 'configurationKnown', 'order',
+    }
 
 
 def test_missing_orders_preserve_api_order(config, monkeypatch):
@@ -259,24 +267,27 @@ def test_verify_tester_identity_exact_case_insensitive(config, monkeypatch):
         'mailAddress': 'Jane.Example@Example.test',
         'subjectKind': 'user',
     }]})
-    monkeypatch.setattr('services.ado_client.requests.get', Mock(return_value=response))
+    storage = Mock(status_code=200, json=Mock(return_value={'value': GUID}))
+    get = Mock(side_effect=[response, storage])
+    monkeypatch.setattr('services.ado_client.requests.get', get)
     identity = AdoClient(config).verify_tester_identity(' jane.example@example.test ')
     assert identity == {
-        'id': 'identity-guid',
+        'id': GUID,
         'displayName': 'Jane Tester',
         'email': 'Jane.Example@Example.test',
         'descriptor': 'aad.identity-guid',
     }
+    assert get.call_args.args[0].endswith('/graph/storagekeys/aad.identity-guid')
 
 
 def test_assign_tester_updates_only_selected_test_points(config, monkeypatch):
     client = AdoClient(config)
-    patch = Mock(return_value=Mock(status_code=200, json=Mock(return_value={'id': 5001})))
+    patch = Mock(return_value=Mock(status_code=200, json=Mock(return_value=[{'id': 5001}])))
     patch.return_value.raise_for_status = Mock()
     monkeypatch.setattr('services.ado_client.requests.patch', patch)
-    client.assign_test_point_tester(83602, 106867, 5001, 'identity-guid')
-    assert patch.call_args.args[0].endswith('/TestPoint/5001')
-    assert patch.call_args.kwargs['json'] == {'tester': {'id': 'identity-guid'}}
+    client.assign_test_points_tester(83602, 106867, [5001], GUID)
+    assert patch.call_args.args[0].endswith('/TestPoint')
+    assert patch.call_args.kwargs['json'] == [{'id': 5001, 'tester': {'id': GUID}}]
 
 
 def test_bulk_assign_204_uses_one_patch(config, monkeypatch):
@@ -285,14 +296,14 @@ def test_bulk_assign_204_uses_one_patch(config, monkeypatch):
     patch = Mock(return_value=Mock(
         status_code=200,
         json=Mock(return_value=[
-            {'id': point_id, 'tester': {'id': 'identity-guid'}}
+            {'id': point_id, 'tester': {'id': GUID}}
             for point_id in point_ids
         ]),
     ))
     patch.return_value.raise_for_status = Mock()
     monkeypatch.setattr('services.ado_client.requests.patch', patch)
 
-    result = client.assign_test_points_tester(218969, 218977, point_ids, 'identity-guid')
+    result = client.assign_test_points_tester(218969, 218977, point_ids, GUID)
 
     assert len(patch.call_args_list) == 1
     assert patch.call_args.args[0].endswith('/TestPoint')
@@ -306,26 +317,26 @@ def test_bulk_assign_deduplicates_point_ids(config, monkeypatch):
     patch = Mock(return_value=Mock(
         status_code=200,
         json=Mock(return_value=[
-            {'id': 6001, 'tester': {'id': 'identity-guid'}},
+            {'id': 6001, 'tester': {'id': GUID}},
         ]),
     ))
     patch.return_value.raise_for_status = Mock()
     monkeypatch.setattr('services.ado_client.requests.patch', patch)
 
     client.assign_test_points_tester(
-        218969, 218977, [6001, 6001, 6002], 'identity-guid',
+        218969, 218977, [6001, 6001, 6002], GUID,
     )
 
     assert patch.call_args.kwargs['json'] == [
-        {'id': 6001, 'tester': {'id': 'identity-guid'}},
-        {'id': 6002, 'tester': {'id': 'identity-guid'}},
+        {'id': 6001, 'tester': {'id': GUID}},
+        {'id': 6002, 'tester': {'id': GUID}},
     ]
 
 
 def test_assign_route_204_points_uses_one_bulk_update_and_no_relookup(config, monkeypatch):
     client_post = create_app().test_client()
     verify = Mock(return_value={
-        'id': 'identity-guid',
+        'id': GUID,
         'displayName': 'Jane Tester',
         'email': 'jane@example.test',
         'descriptor': 'aad.identity-guid',
@@ -338,9 +349,13 @@ def test_assign_route_204_points_uses_one_bulk_update_and_no_relookup(config, mo
     assert verify_response.status_code == 200
 
     point_ids = list(range(6001, 6205))
+    from routes.test_plan_routes import _suite_mappings
+    _suite_mappings[(ado_session_generation(), 218969, 218977)] = {
+        point_id: (1000 + index, 'None') for index, point_id in enumerate(point_ids)
+    }
     bulk = Mock(return_value={
         'value': [
-            {'id': point_id, 'tester': {'id': 'identity-guid'}}
+            {'id': point_id, 'tester': {'id': GUID}}
             for point_id in point_ids
         ],
         'requestedIds': point_ids,
@@ -348,12 +363,19 @@ def test_assign_route_204_points_uses_one_bulk_update_and_no_relookup(config, mo
     suite_read = Mock(side_effect=AssertionError('suite read must not occur'))
     monkeypatch.setattr(AdoClient, 'assign_test_points_tester', bulk)
     monkeypatch.setattr(AdoClient, 'read_test_points', suite_read)
+    reconcile = Mock(return_value=[
+        {'testPointId': point_id, 'testCaseId': 1000 + index, 'configurationId': None,
+         'testerId': GUID, 'tester': 'Server name', 'testerKnown': True}
+        for index, point_id in enumerate(point_ids)
+    ])
+    monkeypatch.setattr(AdoClient, 'verify_bulk_test_point_assignment', reconcile)
 
     response = client_post.post('/api/test-plans/assign-tester', json={
         'planId': 218969,
         'suiteId': 218977,
         'email': 'jane@example.test',
-        'identityId': 'identity-guid',
+        'identityId': GUID,
+        'sessionGeneration': ado_session_generation(),
         'targets': [
             {'testPointId': point_id, 'testCaseId': 1000 + index}
             for index, point_id in enumerate(point_ids)
@@ -363,18 +385,19 @@ def test_assign_route_204_points_uses_one_bulk_update_and_no_relookup(config, mo
     assert response.status_code == 200
     assert len(bulk.call_args_list) == 1
     assert len(bulk.call_args.args[2]) == 204
-    assert bulk.call_args.args[3] == 'identity-guid'
+    assert bulk.call_args.args[3] == GUID
     assert response.json['counts']['targeted'] == 204
     assert response.json['counts']['assigned'] == 204
     assert response.json['counts']['alreadyAssigned'] == 0
     verify.assert_called_once_with('jane@example.test')
     suite_read.assert_not_called()
+    reconcile.assert_called_once()
 
 
-def test_assign_route_skips_points_already_assigned(config, monkeypatch):
+def test_assign_route_does_not_skip_stale_planner_assignments(config, monkeypatch):
     client_post = create_app().test_client()
     monkeypatch.setattr(AdoClient, 'verify_tester_identity', Mock(return_value={
-        'id': 'identity-guid',
+        'id': GUID,
         'displayName': 'Jane Tester',
         'email': 'jane@example.test',
         'descriptor': 'aad.identity-guid',
@@ -383,23 +406,280 @@ def test_assign_route_skips_points_already_assigned(config, monkeypatch):
         '/api/test-plans/verify-tester',
         json={'email': 'jane@example.test'},
     ).status_code == 200
-    bulk = Mock(side_effect=AssertionError('bulk PATCH must not occur'))
+    from routes.test_plan_routes import _suite_mappings
+    _suite_mappings[(ado_session_generation(), 218969, 218977)] = {6001: (1001, 'None')}
+    bulk = Mock(return_value={'value': [], 'httpStatus': 200})
     monkeypatch.setattr(AdoClient, 'assign_test_points_tester', bulk)
+    reconcile = Mock(return_value=[
+        {'testPointId': 6001, 'testCaseId': 1001, 'configurationId': None,
+         'testerId': None, 'tester': '', 'testerKnown': True},
+    ])
+    monkeypatch.setattr(AdoClient, 'verify_bulk_test_point_assignment', reconcile)
 
     response = client_post.post('/api/test-plans/assign-tester', json={
         'planId': 218969,
         'suiteId': 218977,
         'email': 'jane@example.test',
-        'identityId': 'identity-guid',
+        'identityId': GUID,
+        'sessionGeneration': ado_session_generation(),
         'targets': [
-            {'testPointId': 6001, 'testCaseId': 1001, 'currentTesterId': 'identity-guid'},
-            {'testPointId': 6001, 'testCaseId': 1001, 'currentTesterId': 'identity-guid'},
+            {'testPointId': 6001, 'testCaseId': 1001, 'currentTesterId': GUID},
+            {'testPointId': 6001, 'testCaseId': 1001, 'currentTesterId': GUID},
         ],
     })
 
-    assert response.status_code == 200
+    assert response.status_code == 207
     assert response.json['counts']['targeted'] == 1
-    assert response.json['counts']['alreadyAssigned'] == 1
+    assert response.json['counts']['alreadyAssigned'] == 0
     assert response.json['counts']['assigned'] == 0
-    assert response.json['diagnostics']['patchRequests'] == 0
-    bulk.assert_not_called()
+    assert response.json['counts']['failed'] == 1
+    assert response.json['counts']['unverified'] == 0
+    assert response.json['diagnostics']['patchRequests'] == 1
+    assert response.json['testPoints'][0]['tester'] == ''
+    bulk.assert_called_once()
+
+
+def assignment_request(monkeypatch, size=1, current_id=None):
+    from routes.test_plan_routes import _suite_mappings, _verified_testers
+    generation = ado_session_generation()
+    _verified_testers[(generation, 'tester@example.test')] = {
+        'id': GUID, 'email': 'tester@example.test', 'displayName': 'Intended name',
+    }
+    targets = [
+        {'testPointId': 9000 + index, 'testCaseId': 24155,
+         'configurationId': index + 1, 'currentTesterId': current_id}
+        for index in range(size)
+    ]
+    _suite_mappings[(generation, 218969, 218977)] = {
+        item['testPointId']: (24155, str(item['configurationId'])) for item in targets
+    }
+    payload = {
+        'planId': 218969, 'suiteId': 218977, 'email': 'tester@example.test',
+        'identityId': GUID, 'sessionGeneration': generation, 'targets': targets,
+    }
+    return create_app().test_client(), payload
+
+
+def server_point(index=0, tester_id=GUID):
+    raw = point(24155, 'Server title', 'passed')
+    raw.update(
+        id=9000 + index, configuration={'id': index + 1, 'name': f'Config {index + 1}'},
+        tester={'id': tester_id, 'displayName': 'Server-confirmed name'} if tester_id else None,
+    )
+    raw['testCaseReference']['assignedTo'] = {'displayName': 'Case owner', 'id': GUID}
+    raw['results']['lastResultDetails'] = {'runBy': {'displayName': 'Last executor', 'id': GUID}}
+    return raw
+
+
+@pytest.mark.parametrize('size', [1, 204, 411, 798])
+def test_real_http_budget_and_preservation(config, monkeypatch, size):
+    client, payload = assignment_request(monkeypatch, size)
+    patch = Mock(return_value=page([server_point(index) for index in range(size)]))
+    get = Mock(return_value=page([server_point(index) for index in range(size)]))
+    monkeypatch.setattr('services.ado_client.requests.patch', patch)
+    monkeypatch.setattr('services.ado_client.requests.get', get)
+    response = client.post('/api/test-plans/assign-tester', json=payload)
+    assert response.status_code == 200
+    patch.assert_called_once()
+    get.assert_called_once()
+    assert patch.call_args.kwargs['json'] == [
+        {'id': item['testPointId'], 'tester': {'id': GUID}} for item in payload['targets']
+    ]
+    assert '/Suites/218977/TestPoint' in patch.call_args.args[0]
+    assert not patch.call_args.args[0].endswith('/24155')
+    assert response.json['counts']['assigned'] == size
+    assert response.json['diagnostics']['verificationGetRequests'] == 1
+    for index, actual in enumerate(response.json['testPoints']):
+        assert actual['outcome'] == 'Passed'
+        assert actual['configurationId'] == index + 1
+        assert actual['tester'] == 'Server-confirmed name'
+
+
+@pytest.mark.parametrize('actual_id', [None, '00000000-0000-0000-0000-000000000001'])
+def test_patch_echo_is_not_proof_of_persistence(config, monkeypatch, actual_id):
+    client, payload = assignment_request(monkeypatch, current_id=GUID)
+    patch = Mock(return_value=page([server_point()]))
+    get = Mock(return_value=page([server_point(tester_id=actual_id)]))
+    monkeypatch.setattr('services.ado_client.requests.patch', patch)
+    monkeypatch.setattr('services.ado_client.requests.get', get)
+    response = client.post('/api/test-plans/assign-tester', json=payload)
+    assert response.status_code == 207
+    assert response.json['counts']['assigned'] == 0
+    assert response.json['counts']['failed'] == 1
+    assert response.json['counts']['unverified'] == 0
+    assert response.json['testPoints'][0]['testerId'] == actual_id
+    if actual_id is None:
+        assert response.json['testPoints'][0]['tester'] == ''
+    patch.assert_called_once()
+    get.assert_called_once()
+
+
+def test_partial_results_are_mutually_exclusive(config, monkeypatch):
+    client, payload = assignment_request(monkeypatch, 4)
+    missing_identity = server_point(2)
+    del missing_identity['tester']
+    monkeypatch.setattr('services.ado_client.requests.patch', Mock(return_value=page([])))
+    monkeypatch.setattr('services.ado_client.requests.get', Mock(return_value=page([
+        server_point(), server_point(1, None), missing_identity,
+    ])))
+    response = client.post('/api/test-plans/assign-tester', json=payload)
+    assert response.status_code == 207
+    counts = response.json['counts']
+    assert counts['assigned'] == 1 and counts['failed'] == 1 and counts['unverified'] == 2
+    assert sum(counts[name] for name in ['assigned', 'alreadyAssigned', 'failed', 'unverified']) == counts['targeted']
+    ids = [item['testPointId'] for name in ['assigned', 'failed', 'unverified'] for item in response.json[name]]
+    assert len(ids) == len(set(ids)) == 4
+
+
+def test_verification_paginates_collectively(config, monkeypatch):
+    client, payload = assignment_request(monkeypatch, 2)
+    monkeypatch.setattr('services.ado_client.requests.patch', Mock(return_value=page([])))
+    get = Mock(side_effect=[page([server_point()], 'next'), page([server_point(1)])])
+    monkeypatch.setattr('services.ado_client.requests.get', get)
+    response = client.post('/api/test-plans/assign-tester', json=payload)
+    assert response.status_code == 200
+    assert response.json['counts']['assigned'] == 2
+    assert response.json['diagnostics']['verificationGetRequests'] == 2
+    assert get.call_args.kwargs['params']['continuationToken'] == 'next'
+
+
+@pytest.mark.parametrize('status', [400, 401, 403, 404])
+def test_permanent_patch_failure_still_reads_actual_data_without_retry(config, monkeypatch, status):
+    client, payload = assignment_request(monkeypatch)
+    upstream = requests.Response()
+    upstream.status_code = status
+    patch = Mock(side_effect=requests.HTTPError('secret upstream text', response=upstream))
+    monkeypatch.setattr('services.ado_client.requests.patch', patch)
+    monkeypatch.setattr('services.ado_client.requests.get', Mock(return_value=page([server_point(tester_id=None)])))
+    result = client.post('/api/test-plans/assign-tester', json=payload)
+    assert result.status_code == 207
+    assert result.json['counts']['failed'] == 1
+    assert 'secret' not in result.text
+    assert result.json['testPoints'][0]['tester'] == ''
+    patch.assert_called_once()
+
+
+def test_ambiguous_timeout_reconciles_without_duplicate_write(config, monkeypatch):
+    client, payload = assignment_request(monkeypatch)
+    patch = Mock(side_effect=requests.Timeout('secret'))
+    get = Mock(return_value=page([server_point()]))
+    monkeypatch.setattr('services.ado_client.requests.patch', patch)
+    monkeypatch.setattr('services.ado_client.requests.get', get)
+    result = client.post('/api/test-plans/assign-tester', json=payload)
+    assert result.status_code == 200
+    assert result.json['counts']['assigned'] == 1
+    patch.assert_called_once()
+    get.assert_called_once()
+
+
+def test_verification_network_failure_is_unverified_not_success(config, monkeypatch):
+    client, payload = assignment_request(monkeypatch)
+    monkeypatch.setattr('services.ado_client.requests.patch', Mock(return_value=page([server_point()])))
+    get = Mock(side_effect=requests.Timeout('secret'))
+    monkeypatch.setattr('services.ado_client.requests.get', get)
+    monkeypatch.setattr('routes.test_plan_routes.time.sleep', Mock())
+    result = client.post('/api/test-plans/assign-tester', json=payload)
+    assert result.status_code == 207
+    assert result.json['counts']['unverified'] == 1
+    assert result.json['counts']['failed'] == 0
+    assert get.call_count == 2
+
+
+def test_payload_size_splits_only_after_explicit_rejection(config, monkeypatch):
+    client, payload = assignment_request(monkeypatch, 4)
+    upstream = requests.Response()
+    upstream.status_code = 413
+    patch = Mock(side_effect=[requests.HTTPError(response=upstream), page([]), page([])])
+    monkeypatch.setattr('services.ado_client.requests.patch', patch)
+    monkeypatch.setattr('services.ado_client.requests.get', Mock(return_value=page([server_point(i) for i in range(4)])))
+    result = client.post('/api/test-plans/assign-tester', json=payload)
+    assert result.status_code == 200
+    assert [len(call.kwargs['json']) for call in patch.call_args_list] == [4, 2, 2]
+    assert result.json['diagnostics']['batches'] == 2
+
+
+def test_rate_limit_respects_retry_after(config, monkeypatch):
+    client, payload = assignment_request(monkeypatch)
+    upstream = requests.Response()
+    upstream.status_code = 429
+    upstream.headers['Retry-After'] = '3'
+    patch = Mock(side_effect=[requests.HTTPError(response=upstream), page([])])
+    sleep = Mock()
+    monkeypatch.setattr('services.ado_client.requests.patch', patch)
+    monkeypatch.setattr('services.ado_client.requests.get', Mock(return_value=page([server_point()])))
+    monkeypatch.setattr('routes.test_plan_routes.time.sleep', sleep)
+    result = client.post('/api/test-plans/assign-tester', json=payload)
+    assert result.status_code == 200
+    sleep.assert_called_once_with(3)
+    assert patch.call_count == 2
+
+
+def test_wrong_mapping_or_session_prevents_any_write(config, monkeypatch):
+    client, payload = assignment_request(monkeypatch)
+    patch = Mock()
+    monkeypatch.setattr('services.ado_client.requests.patch', patch)
+    payload['targets'][0]['testPointId'] = 24155
+    assert client.post('/api/test-plans/assign-tester', json=payload).status_code == 409
+    payload['targets'][0]['testPointId'] = 9000
+    payload['sessionGeneration'] -= 1
+    assert client.post('/api/test-plans/assign-tester', json=payload).status_code == 409
+    patch.assert_not_called()
+
+
+@pytest.mark.parametrize('tester, known, label', [
+    (None, True, ''),
+    ({}, True, ''),
+    ({'displayName': 'Name without identity'}, False, 'Name without identity'),
+    ({'id': GUID}, True, GUID),
+])
+def test_tester_mapping_requires_point_identity_not_case_owner(config, tester, known, label):
+    raw = server_point()
+    raw['tester'] = tester
+    actual = AdoClient(config)._format_test_points([raw], {}, resolve_titles=False)[0]
+    assert actual['testerKnown'] is known
+    assert actual['tester'] == label
+    assert actual['tester'] not in ('Case owner', 'Last executor')
+
+
+def test_assignment_reuses_and_closes_one_http_session(config, monkeypatch):
+    client, payload = assignment_request(monkeypatch)
+    sessions = []
+    def patch_http(session, *args, **kwargs):
+        sessions.append(session)
+        return page([server_point()])
+    def get_http(session, *args, **kwargs):
+        sessions.append(session)
+        return page([server_point()])
+    close = Mock()
+    monkeypatch.setattr(requests.Session, 'patch', patch_http)
+    monkeypatch.setattr(requests.Session, 'get', get_http)
+    monkeypatch.setattr(requests.Session, 'close', close)
+    response = client.post('/api/test-plans/assign-tester', json=payload)
+    assert response.status_code == 200
+    assert len(sessions) == 2 and sessions[0] is sessions[1]
+    close.assert_called_once()
+
+
+def test_large_verification_avoids_long_id_filter_urls(config, monkeypatch):
+    client, payload = assignment_request(monkeypatch, 798)
+    monkeypatch.setattr('services.ado_client.requests.patch', Mock(return_value=page([])))
+    get = Mock(return_value=page([server_point(i) for i in range(798)]))
+    monkeypatch.setattr('services.ado_client.requests.get', get)
+    response = client.post('/api/test-plans/assign-tester', json=payload)
+    assert response.status_code == 200
+    assert 'testPointIds' not in get.call_args.kwargs['params']
+
+
+def test_partial_paginated_verification_preserves_confirmed_successes(config, monkeypatch):
+    client, payload = assignment_request(monkeypatch, 2)
+    upstream = requests.Response()
+    upstream.status_code = 403
+    monkeypatch.setattr('services.ado_client.requests.patch', Mock(return_value=page([])))
+    get = Mock(side_effect=[page([server_point()], 'next'), requests.HTTPError(response=upstream)])
+    monkeypatch.setattr('services.ado_client.requests.get', get)
+    result = client.post('/api/test-plans/assign-tester', json=payload)
+    assert result.status_code == 207
+    assert result.json['counts']['assigned'] == 1
+    assert result.json['counts']['unverified'] == 1
+    assert len(result.json['testPoints']) == 1
+    assert '_partialPoints' not in result.json['diagnostics']

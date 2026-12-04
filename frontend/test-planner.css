@@ -309,6 +309,14 @@
 .assign-tester-result {
   min-height: 20px;
   color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.assign-tester-result:empty,
+.assign-tester-identity[hidden],
+.assign-tester-progress[hidden] {
+  display: none;
 }
 
 .summary-intro {

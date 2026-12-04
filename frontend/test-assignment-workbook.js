@@ -1,6 +1,92 @@
 (() => {
   'use strict';
 
+  function normalizeResult(value) {
+    const text = String(value ?? '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+    if (!text) return '';
+    if (['pass', 'passed'].includes(text)) return 'Passed';
+    if (['fail', 'failed', 'false'].includes(text)) return 'Failed';
+    if (text === 'blocked') return 'Blocked';
+    if (['not run', 'notrun', 'not executed', 'notexecuted'].includes(text)) return 'Not Run';
+    if (['n/a', 'na', 'not applicable'].includes(text)) return 'N/A';
+    return '';
+  }
+
+  function parseCsvRows(text) {
+    const rows = [];
+    let row = [];
+    let cell = '';
+    let quoted = false;
+    const source = String(text || '').replace(/^\uFEFF/, '');
+    for (let index = 0; index < source.length; index += 1) {
+      const char = source[index];
+      if (char === '"') {
+        if (quoted && source[index + 1] === '"') {
+          cell += '"';
+          index += 1;
+        } else {
+          quoted = !quoted;
+        }
+      } else if (char === ',' && !quoted) {
+        row.push(cell);
+        cell = '';
+      } else if ((char === '\n' || char === '\r') && !quoted) {
+        if (char === '\r' && source[index + 1] === '\n') index += 1;
+        row.push(cell);
+        if (row.some((value) => value !== '')) rows.push(row);
+        row = [];
+        cell = '';
+      } else {
+        cell += char;
+      }
+    }
+    row.push(cell);
+    if (row.some((value) => value !== '')) rows.push(row);
+    return rows;
+  }
+
+  function parseResultCsv(text) {
+    const rows = parseCsvRows(text);
+    if (!rows.length) return [];
+    const normalizeHeader = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const headers = rows[0].map(normalizeHeader);
+    let idIndex = ['testid', 'testcaseid', 'id', 'vstsid'].map((name) => headers.indexOf(name)).find((index) => index >= 0);
+    let resultIndex = ['result', 'outcome', 'status'].map((name) => headers.indexOf(name)).find((index) => index >= 0);
+    let dataRows = rows.slice(1);
+    if (idIndex == null || resultIndex == null) {
+      const firstRowId = String(rows[0][0] || '').trim();
+      const firstRowResult = normalizeResult(rows[0][1]);
+      if (/^(?:VSTS\s*)?\d+$/i.test(firstRowId) && firstRowResult) {
+        idIndex = 0;
+        resultIndex = 1;
+        dataRows = rows;
+      } else {
+        throw new Error('CSV must contain a Test ID/TestCaseId column and a Result/Outcome column, or start with Test ID and Result values.');
+      }
+    }
+    return dataRows.map((cells) => {
+      const rawId = String(cells[idIndex] || '');
+      const match = rawId.match(/VSTS\s*(\d+)|\b(\d+)\b/i);
+      return {
+        testCaseId: match ? String(match[1] || match[2]) : '',
+        result: normalizeResult(cells[resultIndex]),
+      };
+    }).filter((item) => item.testCaseId && item.result);
+  }
+
+  function parseTestResultTxt(text) {
+    const resultPattern = '(Passed|Pass|Failed|Fail|Blocked|Not\\s*Run|NotExecuted|N\\/A)';
+    return String(text || '').split(/\r?\n/).map((line) => {
+      let match = line.match(new RegExp('\\bVSTS\\s*(\\d+)\\b[^\\r\\n]*?\\b' + resultPattern + '\\b', 'i'));
+      if (!match) {
+        match = line.match(new RegExp('^\\s*(\\d{3,})\\b[^\\r\\n]*?\\b' + resultPattern + '\\b', 'i'));
+      }
+      return match ? { testCaseId: String(match[1]), result: normalizeResult(match[2]) } : null;
+    }).filter(Boolean);
+  }
+
+  window.ResultStagingUtils = { normalizeResult, parseResultCsv, parseTestResultTxt };
+
   const panel = document.querySelector('.test-plan-panel');
   const trackerPanel = document.querySelector('#testResultsTrackerPanel');
   if (!panel || !trackerPanel || document.querySelector('#assignmentWorkbookSection')) return;
@@ -159,83 +245,6 @@
     status.classList.toggle('ok', !error && Boolean(message));
   }
 
-  function normalizeResult(value) {
-    const text = String(value ?? '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
-    if (!text) return '';
-    if (['pass', 'passed'].includes(text)) return 'Passed';
-    if (['fail', 'failed', 'false'].includes(text)) return 'Failed';
-    if (text === 'blocked') return 'Blocked';
-    if (['not run', 'notrun', 'not executed', 'notexecuted'].includes(text)) return 'Not Run';
-    if (['n/a', 'na', 'not applicable'].includes(text)) return 'N/A';
-    return '';
-  }
-
-  function parseCsvRows(text) {
-    const rows = [];
-    let row = [];
-    let cell = '';
-    let quoted = false;
-    const source = String(text || '').replace(/^\uFEFF/, '');
-    for (let index = 0; index < source.length; index += 1) {
-      const char = source[index];
-      if (char === '"') {
-        if (quoted && source[index + 1] === '"') {
-          cell += '"';
-          index += 1;
-        } else {
-          quoted = !quoted;
-        }
-      } else if (char === ',' && !quoted) {
-        row.push(cell);
-        cell = '';
-      } else if ((char === '\n' || char === '\r') && !quoted) {
-        if (char === '\r' && source[index + 1] === '\n') index += 1;
-        row.push(cell);
-        if (row.some((value) => value !== '')) rows.push(row);
-        row = [];
-        cell = '';
-      } else {
-        cell += char;
-      }
-    }
-    row.push(cell);
-    if (row.some((value) => value !== '')) rows.push(row);
-    return rows;
-  }
-
-  function parseResultCsv(text) {
-    const rows = parseCsvRows(text);
-    if (!rows.length) return [];
-    const normalizeHeader = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const headers = rows[0].map(normalizeHeader);
-    const idIndex = ['testid', 'testcaseid', 'id', 'vstsid'].map((name) => headers.indexOf(name)).find((index) => index >= 0);
-    const resultIndex = ['result', 'outcome', 'status'].map((name) => headers.indexOf(name)).find((index) => index >= 0);
-    if (idIndex == null || resultIndex == null) {
-      throw new Error('CSV must contain a Test ID/TestCaseId column and a Result/Outcome column.');
-    }
-    return rows.slice(1).map((cells) => {
-      const rawId = String(cells[idIndex] || '');
-      const match = rawId.match(/VSTS\s*(\d+)|\b(\d+)\b/i);
-      return {
-        testCaseId: match ? String(match[1] || match[2]) : '',
-        result: normalizeResult(cells[resultIndex]),
-      };
-    }).filter((item) => item.testCaseId && item.result);
-  }
-
-  function parseTestResultTxt(text) {
-    const resultPattern = '(Passed|Pass|Failed|Fail|Blocked|Not\\s*Run|NotExecuted|N\\/A)';
-    return String(text || '').split(/\r?\n/).map((line) => {
-      let match = line.match(new RegExp('\\bVSTS\\s*(\\d+)\\b[^\\r\\n]*?\\b' + resultPattern + '\\b', 'i'));
-      if (!match) {
-        match = line.match(new RegExp('^\\s*(\\d{3,})\\b[^\\r\\n]*?\\b' + resultPattern + '\\b', 'i'));
-      }
-      return match ? { testCaseId: String(match[1]), result: normalizeResult(match[2]) } : null;
-    }).filter(Boolean);
-  }
-
-  window.ResultStagingUtils = { normalizeResult, parseResultCsv, parseTestResultTxt };
-
   async function readJsonResponse(response) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || data.message || `Request failed: ${response.status}`);
@@ -255,7 +264,7 @@
 
   function plannerStatus(outcome) {
     const raw = String(outcome || '').trim();
-    const value = raw.toLowerCase().replace(/[\\s_-]+/g, '');
+    const value = raw.toLowerCase().replace(/[\s_-]+/g, '');
     if (value === 'passed') return 'Passed';
     if (value === 'failed') return 'Failed';
     if (!value || ['active', 'notrun', 'notexecuted', 'unspecified', 'none'].includes(value)) return 'Active';

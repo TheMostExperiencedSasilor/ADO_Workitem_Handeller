@@ -2,6 +2,7 @@ import base64
 import re
 from typing import Any
 from urllib.parse import quote, unquote
+from uuid import UUID
 
 import requests
 
@@ -11,6 +12,7 @@ from config import AppConfig
 class AdoClient:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
+        self.assignment_session: requests.Session | None = None
         self.config.require_ado()
         token = f":{self.config.ado_pat}".encode("utf-8")
         encoded_token = base64.b64encode(token).decode("utf-8")
@@ -74,15 +76,30 @@ class AdoClient:
         response.raise_for_status()
         return response.json().get("value", [])
 
-    def _read_test_plan_pages(self, path: str) -> list[dict[str, Any]]:
+    def _read_test_plan_pages(
+        self, path: str, diagnostics: dict | None = None, test_point_ids: list[int] | None = None,
+    ) -> list[dict[str, Any]]:
         """Follow ADO continuation headers without following payload URLs."""
-        params = {"api-version": self.config.ado_api_version, "isRecursive": "false"}
+        params = {"api-version": self.config.ado_api_version, "isRecursive": "false",
+                  "returnIdentityRef": "true"}
+        if test_point_ids:
+            filtered = {**params, "testPointIds": ",".join(map(str, test_point_ids))}
+            prepared = requests.Request(
+                "GET", f"{self.base_url}/_apis/testplan/{path}", params=filtered,
+            ).prepare()
+            # Stay below common proxy URL limits; otherwise read the suite with pagination.
+            if prepared.url is not None and len(prepared.url) <= 1800:
+                params = filtered
         items = []
         seen_tokens = set()
         while True:
-            response = requests.get(
+            if diagnostics is not None:
+                diagnostics["verificationGetRequests"] += 1
+            http = self.assignment_session or requests
+            response = http.get(
                 f"{self.base_url}/_apis/testplan/{path}",
-                headers=self.headers, params=dict(params), timeout=30,
+                headers={**self.headers, "Cache-Control": "no-cache"} if diagnostics is not None else self.headers,
+                params=dict(params), timeout=30,
                 allow_redirects=False,
             )
             response.raise_for_status()
@@ -92,6 +109,8 @@ class AdoClient:
             if not isinstance(data, dict) or not isinstance(data.get("value"), list):
                 raise ValueError("Invalid Azure DevOps response.")
             items.extend(data["value"])
+            if diagnostics is not None:
+                diagnostics.setdefault("_partialPoints", []).extend(data["value"])
             token = response.headers.get("x-ms-continuationtoken")
             if not token:
                 return items
@@ -164,9 +183,22 @@ class AdoClient:
         if identity.get("isDeleted") is True or identity.get("disabled") is True:
             raise LookupError("The matching Azure DevOps identity is inactive.")
 
-        identity_id = identity.get("originId") or identity.get("descriptor") or identity.get("principalName")
-        if not isinstance(identity_id, str) or not identity_id.strip():
-            raise ValueError("Azure DevOps returned an identity without a usable ID.")
+        # Graph originId is the provider (e.g. Entra) ID, not an ADO IdentityRef ID.
+        subject_descriptor = identity.get("descriptor")
+        if not isinstance(subject_descriptor, str) or not subject_descriptor.strip():
+            raise ValueError("Azure DevOps returned an identity without a usable descriptor.")
+        storage_response = requests.get(
+            f"https://vssps.dev.azure.com/{self.config.ado_organization}/"
+            f"_apis/graph/storagekeys/{quote(subject_descriptor, safe='')}",
+            headers=self.headers, params={"api-version": "7.1"}, timeout=30,
+            allow_redirects=False,
+        )
+        storage_response.raise_for_status()
+        storage_data = storage_response.json()
+        try:
+            identity_id = str(UUID(storage_data["value"]))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise ValueError("Azure DevOps returned an invalid tester identity GUID.") from None
         display_name = identity.get("displayName") or identity.get("principalName") or normalized
         email_address = identity.get("mailAddress") or identity.get("principalName") or normalized
         return {
@@ -176,32 +208,6 @@ class AdoClient:
             "descriptor": identity.get("descriptor"),
         }
 
-    def assign_test_point_tester(
-        self,
-        plan_id: int,
-        suite_id: int,
-        point_id: int,
-        identity_id: str,
-    ) -> dict[str, Any]:
-        if int(point_id) <= 0:
-            raise ValueError("Test Point ID must be a positive integer.")
-        if not isinstance(identity_id, str) or not identity_id.strip():
-            raise ValueError("A verified tester identity is required.")
-        response = requests.patch(
-            f"{self.base_url}/_apis/testplan/Plans/{int(plan_id)}/Suites/{int(suite_id)}"
-            f"/TestPoint/{int(point_id)}",
-            headers=self.json_headers,
-            params={"api-version": self.config.ado_api_version},
-            json={"tester": {"id": identity_id.strip()}},
-            timeout=30,
-            allow_redirects=False,
-        )
-        response.raise_for_status()
-        data = response.json()
-        if not isinstance(data, dict):
-            raise ValueError("Unexpected Azure DevOps test-point response.")
-        return data
-
     def assign_test_points_tester(
         self,
         plan_id: int,
@@ -209,13 +215,19 @@ class AdoClient:
         point_ids: list[int],
         identity_id: str,
     ) -> dict[str, Any]:
-        unique_ids = list(dict.fromkeys(int(point_id) for point_id in point_ids if int(point_id) > 0))
-        if not unique_ids:
-            raise ValueError("At least one Test Point ID is required.")
-        if not isinstance(identity_id, str) or not identity_id.strip():
-            raise ValueError("A verified tester identity is required.")
+        if not point_ids or any(
+            not isinstance(point_id, int) or isinstance(point_id, bool) or not 0 < point_id <= 2147483647
+            for point_id in point_ids
+        ):
+            raise ValueError("Valid positive Test Point IDs are required.")
+        unique_ids = list(dict.fromkeys(point_ids))
+        try:
+            identity_id = str(UUID(identity_id))
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError("A verified Azure DevOps tester identity GUID is required.") from None
 
-        response = requests.patch(
+        http = self.assignment_session or requests
+        response = http.patch(
             f"{self.base_url}/_apis/testplan/Plans/{int(plan_id)}/Suites/{int(suite_id)}"
             "/TestPoint",
             headers=self.json_headers,
@@ -232,26 +244,31 @@ class AdoClient:
             allow_redirects=False,
         )
         response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError("Unexpected Azure DevOps bulk test-point status.")
         data = response.json()
         if isinstance(data, dict) and isinstance(data.get("value"), list):
             data = data["value"]
         if not isinstance(data, list):
             raise ValueError("Unexpected Azure DevOps bulk test-point response.")
-        return {"value": data, "requestedIds": unique_ids}
+        return {"value": data, "requestedIds": unique_ids, "httpStatus": response.status_code}
 
     def verify_bulk_test_point_assignment(
         self,
         plan_id: int,
         suite_id: int,
         point_ids: list[int],
+        diagnostics: dict | None = None,
     ) -> list[dict[str, Any]]:
         requested = set(int(point_id) for point_id in point_ids)
         points = self._read_test_plan_pages(
-            f"Plans/{int(plan_id)}/Suites/{int(suite_id)}/TestPoint"
+            f"Plans/{int(plan_id)}/Suites/{int(suite_id)}/TestPoint",
+            diagnostics=diagnostics,
+            test_point_ids=list(requested),
         )
         return [
-            point for point in points
-            if point.get("id") is not None and int(point["id"]) in requested
+            point for point in self._format_test_points(points, {}, resolve_titles=False)
+            if point["testPointId"] in requested
         ]
 
     def read_test_points(self, plan_id: int, suite_id: int) -> list[dict[str, Any]]:
@@ -270,6 +287,11 @@ class AdoClient:
             if isinstance(order, int) and not isinstance(order, bool):
                 orders[case_id] = order
 
+        return self._format_test_points(points, orders)
+
+    def _format_test_points(
+        self, points: list[dict[str, Any]], orders: dict[int, int], resolve_titles: bool = True,
+    ) -> list[dict[str, Any]]:
         rows = []
         for point in points:
             reference = point["testCaseReference"]
@@ -279,8 +301,18 @@ class AdoClient:
             outcome = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", raw_outcome).replace("_", " ").title()
             if outcome in {"None", "Not Executed", "Not Run"}:
                 outcome = "Not Run"
-            tester = point.get("tester") or {}
-            tester_name = (tester.get("displayName") or tester.get("uniqueName") or "") if isinstance(tester, dict) else str(tester)
+            raw_tester = point.get("tester")
+            tester_known = "tester" in point and (
+                raw_tester is None
+                or (isinstance(raw_tester, dict) and (not raw_tester or "id" in raw_tester))
+            )
+            tester = raw_tester or {}
+            tester_name = (
+                tester.get("displayName") or tester.get("uniqueName") or tester.get("id") or ""
+                if isinstance(tester, dict) else str(tester)
+            )
+            if tester_name == "00000000-0000-0000-0000-000000000000":
+                tester_name = ""
             configuration = point.get("configuration") or {}
             configuration_id = configuration.get("id") if isinstance(configuration, dict) else None
             configuration_name = (
@@ -293,14 +325,19 @@ class AdoClient:
                 "testPointId": int(point_id) if point_id is not None else None,
                 "title": reference.get("name") or "",
                 "outcome": outcome,
+                "outcomeKnown": isinstance(point.get("results"), dict) and "outcome" in point["results"],
                 "tester": tester_name,
                 "testerId": tester.get("id") if isinstance(tester, dict) else None,
+                "testerKnown": tester_known,
                 "configurationId": configuration_id,
                 "configuration": str(configuration_name),
+                "configurationKnown": "configuration" in point,
                 "order": orders.get(case_id),
             })
 
-        missing_ids = list(dict.fromkeys(row["testCaseId"] for row in rows if not row["title"]))
+        missing_ids = list(dict.fromkeys(
+            row["testCaseId"] for row in rows if resolve_titles and not row["title"]
+        ))
         titles = {}
         # The work-item list API accepts at most 200 IDs per request.
         for start in range(0, len(missing_ids), 200):

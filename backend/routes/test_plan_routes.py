@@ -1,19 +1,17 @@
-import re
 import logging
+import re
 import time
 from urllib.parse import parse_qs, urlparse
+from uuid import UUID
 
 import requests
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, after_this_request, jsonify, request
 
-from services.ado_session import (
-    NOT_CONNECTED_MESSAGE,
-    ado_session_generation,
-    get_ado_client,
-)
+from services.ado_session import NOT_CONNECTED_MESSAGE, ado_session_generation, get_ado_client
 
 test_plans_bp = Blueprint("test_plans", __name__, url_prefix="/api/test-plans")
 _verified_testers = {}
+_suite_mappings = {}
 _logger = logging.getLogger(__name__)
 
 
@@ -25,9 +23,8 @@ def parse_test_plan_url(value: str) -> tuple[int, int]:
         normalized_path = parsed.path.rstrip("/")
         valid_view = any(normalized_path.endswith(f"/_testPlans/{view}") for view in ("define", "execute", "charts"))
         valid = (parsed.scheme in {"http", "https"} and parsed.hostname
-                 and not parsed.username and not parsed.password
-                 and valid_view)
-        parsed.port  # Validate malformed ports too.
+                 and not parsed.username and not parsed.password and valid_view)
+        parsed.port
         if not valid or any(char.isspace() for char in value.strip()):
             raise ValueError()
         query = parse_qs(parsed.query, keep_blank_values=True)
@@ -56,6 +53,7 @@ def read_suite():
         plan_id, suite_id = parse_test_plan_url(payload.get("url"))
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
+    generation = ado_session_generation()
     try:
         client = get_ado_client()
         points = client.read_test_points(plan_id, suite_id)
@@ -74,12 +72,21 @@ def read_suite():
             message = "Azure DevOps REST API failed. Please try again."
         return jsonify({"error": message}), status if status in (401, 403, 404) else 502
     except Exception:
-        # Never forward upstream bodies, URLs, headers or exception text to the browser.
         return jsonify({"error": "Azure DevOps REST API failed or returned an invalid response. Please try again."}), 502
+    if generation != ado_session_generation():
+        return jsonify({"error": "ADO session changed. Reload the suite."}), 409
+    for key in list(_suite_mappings):
+        if key[0] != generation:
+            del _suite_mappings[key]
+    _suite_mappings[(generation, plan_id, suite_id)] = {
+        point["testPointId"]: (point["testCaseId"], str(point.get("configurationId")))
+        for point in points if point.get("testPointId") is not None
+    }
     passed = sum(point["outcome"] == "Passed" for point in points)
     failed = sum(point["outcome"] == "Failed" for point in points)
     return jsonify({
         "planId": plan_id, "suiteId": suite_id, "suiteName": suite_name,
+        "sessionGeneration": generation,
         "summary": {"total": len(points), "passed": passed, "failed": failed,
                     "other": len(points) - passed - failed},
         "testPoints": points,
@@ -93,6 +100,7 @@ def verify_tester():
     if not isinstance(payload, dict):
         return jsonify({"error": "Request must be a JSON object."}), 400
     email = payload.get("email")
+    generation = ado_session_generation()
     try:
         client = get_ado_client()
         identity = client.verify_tester_identity(str(email or ""))
@@ -109,259 +117,230 @@ def verify_tester():
         return jsonify({"error": "Azure DevOps identity lookup failed. Please try again."}), 502
     except LookupError as error:
         return jsonify({"error": str(error)}), 404
-    except ValueError as error:
-        return jsonify({"error": str(error)}), 400
+    except ValueError:
+        return jsonify({"error": "Enter a valid email address; Azure DevOps must return a valid tester identity GUID."}), 400
     except Exception:
         return jsonify({"error": "Azure DevOps identity lookup failed. Please try again."}), 502
+    if generation != ado_session_generation():
+        return jsonify({"error": "ADO session changed. Verify the tester again."}), 409
     normalized_email = str(email or "").strip().lower()
-    _verified_testers[(ado_session_generation(), normalized_email)] = identity
-    return jsonify({"identity": identity})
+    for key in list(_verified_testers):
+        if key[0] != generation:
+            del _verified_testers[key]
+    _verified_testers[(generation, normalized_email)] = identity
+    return jsonify({"identity": identity, "sessionGeneration": generation})
+
+
+def _assignment_error(error: Exception) -> str:
+    if isinstance(error, requests.HTTPError):
+        status = error.response.status_code if error.response is not None else None
+        return {
+            400: "Invalid tester GUID, Test Point IDs, or assignment payload.",
+            401: "ADO authentication failed. Reconnect with a valid PAT.",
+            403: "Access denied. Test Management Read & Write permission is required.",
+            404: "Test Plan, suite, or Test Point not found in the connected project.",
+            413: "Azure DevOps rejected the assignment payload size.",
+            429: "Azure DevOps rate limit reached. Retry after the server-specified delay.",
+        }.get(status, "Azure DevOps server failure; assignments require verification.")
+    if isinstance(error, requests.Timeout):
+        return "Assignment timed out; the server may have applied some updates."
+    if isinstance(error, requests.ConnectionError):
+        return "Network failure; the server-side assignment outcome is uncertain."
+    return "Azure DevOps returned invalid assignment data."
+
+
+def _positive_id(value) -> int:
+    if isinstance(value, bool) or not re.fullmatch(r"[0-9]{1,10}", str(value)):
+        raise ValueError("IDs must be positive 32-bit integers.")
+    result = int(value)
+    if not 0 < result <= 2147483647:
+        raise ValueError("IDs must be positive 32-bit integers.")
+    return result
 
 
 @test_plans_bp.post("/assign-tester")
 def assign_tester():
     started = time.monotonic()
-    diagnostics = {
-        "patchRequests": 0,
-        "verificationGetRequests": 0,
-        "batches": 0,
-        "retries": 0,
-        "selectedCases": 0,
-        "targetedPoints": 0,
-        "duplicateIdsRemoved": 0,
-        "alreadyAssignedSkipped": 0,
-    }
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"error": "Request must be a JSON object."}), 400
     try:
-        plan_id = int(payload.get("planId"))
-        suite_id = int(payload.get("suiteId"))
-        if plan_id <= 0 or suite_id <= 0:
-            raise ValueError()
-    except (TypeError, ValueError, OverflowError):
-        return jsonify({"error": "A valid Test Plan ID and Test Suite ID are required."}), 400
-
-    targets = payload.get("targets")
-    if not isinstance(targets, list) or not targets:
-        return jsonify({"error": "At least one Test Point must be selected."}), 400
-    normalized_targets = []
-    seen = set()
-    for target in targets:
-        if not isinstance(target, dict):
-            return jsonify({"error": "Invalid Test Point selection."}), 400
-        try:
-            point_id = int(target.get("testPointId"))
-            case_id = int(target.get("testCaseId"))
-        except (TypeError, ValueError, OverflowError):
-            return jsonify({"error": "Each selected Test Point must include valid Test Point and Test Case IDs."}), 400
-        if point_id <= 0 or case_id <= 0:
-            return jsonify({"error": "Each selected Test Point must include valid Test Point and Test Case IDs."}), 400
-        if point_id in seen:
-            diagnostics["duplicateIdsRemoved"] += 1
-            continue
-        seen.add(point_id)
-        normalized_targets.append({
-            "testPointId": point_id,
-            "testCaseId": case_id,
-            "currentTesterId": target.get("currentTesterId"),
-        })
-
-    email = payload.get("email")
-    identity_id = payload.get("identityId")
-    diagnostics["targetedPoints"] = len(normalized_targets)
-    diagnostics["selectedCases"] = len({target["testCaseId"] for target in normalized_targets})
-    if not isinstance(email, str) or not isinstance(identity_id, str) or not identity_id.strip():
-        return jsonify({"error": "A verified tester identity is required."}), 400
-    verified = _verified_testers.get((ado_session_generation(), email.strip().lower()))
-    if not verified or str(verified.get("id", "")).strip().lower() != identity_id.strip().lower():
-        return jsonify({"error": "The tester identity changed or is no longer verified. Verify the tester again."}), 409
-
+        plan_id = _positive_id(payload.get("planId"))
+        suite_id = _positive_id(payload.get("suiteId"))
+        raw_targets = payload.get("targets")
+        if not isinstance(raw_targets, list) or not raw_targets:
+            raise ValueError("At least one Test Point must be selected.")
+        targets = {}
+        for target in raw_targets:
+            if not isinstance(target, dict):
+                raise ValueError("Invalid Test Point selection.")
+            normalized = {
+                "testPointId": _positive_id(target.get("testPointId")),
+                "testCaseId": _positive_id(target.get("testCaseId")),
+                "configurationId": target.get("configurationId"),
+            }
+            point_id = normalized["testPointId"]
+            if point_id in targets and targets[point_id] != normalized:
+                raise ValueError("Conflicting mappings for the same Test Point.")
+            targets[point_id] = normalized
+        email = payload.get("email")
+        identity_id = str(UUID(payload.get("identityId")))
+        if not isinstance(email, str):
+            raise ValueError("A verified tester email is required.")
+    except (ValueError, TypeError, AttributeError) as error:
+        return jsonify({"error": str(error) if isinstance(error, ValueError) else "Invalid assignment request."}), 400
+    generation = ado_session_generation()
+    verified = _verified_testers.get((generation, email.strip().lower()))
+    if (not verified or str(verified.get("id", "")).lower() != identity_id
+            or payload.get("sessionGeneration") != generation):
+        return jsonify({"error": "ADO context or verified identity changed. Reload the suite and verify again."}), 409
+    mappings = _suite_mappings.get((generation, plan_id, suite_id), {})
+    for point_id, target in targets.items():
+        if mappings.get(point_id) != (target["testCaseId"], str(target["configurationId"])):
+            return jsonify({"error": "Selected Test Point mapping is missing or changed. Reload the suite."}), 409
     try:
         client = get_ado_client()
-        identity_id = str(verified["id"]).strip()
-        identity_targets = []
-        for target in normalized_targets:
-            current = target.get("currentTesterId")
-            if isinstance(current, str) and current.strip().lower() == identity_id.lower():
-                diagnostics["alreadyAssignedSkipped"] += 1
-            else:
-                identity_targets.append(target)
-
-        if not identity_targets:
-            elapsed_ms = round((time.monotonic() - started) * 1000)
-            _logger.info(
-                "[AssignTester] Targeted points: %d; already assigned skipped: %d; "
-                "PATCH requests: 0; verification GET requests: 0; elapsed: %dms",
-                diagnostics["targetedPoints"], diagnostics["alreadyAssignedSkipped"], elapsed_ms,
-            )
-            return jsonify({
-                "message": "All selected Test Points are already assigned to this tester.",
-                "identity": verified,
-                "assigned": [],
-                "alreadyAssigned": [
-                    {"testPointId": target["testPointId"], "testCaseId": target["testCaseId"], "status": "alreadyAssigned"}
-                    for target in normalized_targets
-                ],
-                "failed": [],
-                "unverified": [],
-                "counts": {
-                    "targeted": diagnostics["targetedPoints"],
-                    "assigned": 0,
-                    "alreadyAssigned": len(normalized_targets),
-                    "failed": 0,
-                    "unverified": 0,
-                    "elapsedMs": elapsed_ms,
-                },
-                "diagnostics": {**diagnostics, "elapsedMs": elapsed_ms},
-            })
-
-        batch_limit = 500
-        batches = [
-            identity_targets[start:start + batch_limit]
-            for start in range(0, len(identity_targets), batch_limit)
-        ]
-        diagnostics["batches"] = len(batches)
-        assigned = {}
-        failed = {}
-
-        for batch in batches:
-            point_ids = [target["testPointId"] for target in batch]
-            diagnostics["patchRequests"] += 1
-            try:
-                result = client.assign_test_points_tester(
-                    plan_id, suite_id, point_ids, identity_id,
-                )
-            except requests.HTTPError as error:
-                status = error.response.status_code if error.response is not None else None
-                for target in batch:
-                    failed[target["testPointId"]] = {
-                        "testPointId": target["testPointId"],
-                        "testCaseId": target["testCaseId"],
-                        "status": "failed",
-                        "error": "Azure DevOps test-point update failed.",
-                        "httpStatus": status,
-                    }
-                continue
-
-            patch_points = result["value"]
-            patch_by_id = {}
-            for patch_point in patch_points:
-                if isinstance(patch_point, dict) and patch_point.get("id") is not None:
-                    patch_by_id[int(patch_point["id"])] = patch_point
-
-            unresolved = []
-            for target in batch:
-                patch_point = patch_by_id.get(target["testPointId"])
-                tester = patch_point.get("tester") if patch_point else None
-                tester_id = tester.get("id") if isinstance(tester, dict) else None
-                tester_descriptor = tester.get("descriptor") if isinstance(tester, dict) else None
-                if (
-                    patch_point is not None
-                    and (
-                        (isinstance(tester_id, str) and tester_id.strip().lower() == identity_id.lower())
-                        or (isinstance(tester_descriptor, str) and tester_descriptor.strip().lower() == identity_id.lower())
-                    )
-                ):
-                    assigned[target["testPointId"]] = {
-                        "testPointId": target["testPointId"],
-                        "testCaseId": target["testCaseId"],
-                        "status": "assigned",
-                    }
-                else:
-                    unresolved.append(target)
-
-            if unresolved:
-                diagnostics["verificationGetRequests"] += 1
-                verification_points = client.verify_bulk_test_point_assignment(
-                    plan_id,
-                    suite_id,
-                    [target["testPointId"] for target in unresolved],
-                )
-                verified_by_id = {
-                    int(point["id"]): point
-                    for point in verification_points
-                    if point.get("id") is not None
-                }
-                for target in unresolved:
-                    point = verified_by_id.get(target["testPointId"])
-                    tester = point.get("tester") if point else None
-                    tester_id = tester.get("id") if isinstance(tester, dict) else None
-                    tester_descriptor = tester.get("descriptor") if isinstance(tester, dict) else None
-                    if (
-                        point is not None
-                        and (
-                            (isinstance(tester_id, str) and tester_id.strip().lower() == identity_id.lower())
-                            or (isinstance(tester_descriptor, str) and tester_descriptor.strip().lower() == identity_id.lower())
-                        )
-                    ):
-                        assigned[target["testPointId"]] = {
-                            "testPointId": target["testPointId"],
-                            "testCaseId": target["testCaseId"],
-                            "status": "assigned",
-                        }
-                    else:
-                        failed[target["testPointId"]] = {
-                            "testPointId": target["testPointId"],
-                            "testCaseId": target["testCaseId"],
-                            "status": "failed",
-                            "error": "Azure DevOps assignment could not be verified.",
-                        }
-
-        assigned_list = [assigned[key] for key in sorted(assigned)]
-        already_list = [
-            {"testPointId": target["testPointId"], "testCaseId": target["testCaseId"], "status": "alreadyAssigned"}
-            for target in normalized_targets
-            if isinstance(target.get("currentTesterId"), str)
-            and target["currentTesterId"].strip().lower() == identity_id.lower()
-        ]
-        failed_list = [failed[key] for key in sorted(failed)]
-        unverified = [item for item in failed_list if item["status"] == "failed"]
-        elapsed_ms = round((time.monotonic() - started) * 1000)
-        result_counts = {
-            "targeted": diagnostics["targetedPoints"],
-            "assigned": len(assigned_list),
-            "alreadyAssigned": len(already_list),
-            "failed": len(failed_list),
-            "unverified": len(unverified),
-            "elapsedMs": elapsed_ms,
-        }
-        status_code = 200 if not failed_list else (207 if assigned_list or already_list else 500)
-        message = "Assignment completed successfully." if not failed_list else "Assignment completed with failures."
-
-        _logger.info(
-            "[AssignTester] Targeted points: %d; assigned: %d; already assigned: %d; "
-            "failed: %d; duplicate IDs removed: %d; PATCH requests: %d; "
-            "verification GET requests: %d; batches: %d; elapsed: %dms",
-            result_counts["targeted"], result_counts["assigned"], result_counts["alreadyAssigned"],
-            result_counts["failed"], diagnostics["duplicateIdsRemoved"],
-            diagnostics["patchRequests"], diagnostics["verificationGetRequests"],
-            diagnostics["batches"], elapsed_ms,
-        )
-        return jsonify({
-            "message": message,
-            "identity": verified,
-            "assigned": assigned_list,
-            "alreadyAssigned": already_list,
-            "failed": failed_list,
-            "unverified": unverified,
-            "counts": result_counts,
-            "diagnostics": {**diagnostics, "elapsedMs": elapsed_ms},
-        }), status_code
     except RuntimeError:
         return jsonify({"error": NOT_CONNECTED_MESSAGE}), 400
-    except requests.Timeout:
-        return jsonify({"error": "Azure DevOps assignment timed out. Please try again."}), 504
-    except requests.ConnectionError:
-        return jsonify({"error": "Unable to reach Azure DevOps. Check your network connection."}), 503
-    except requests.HTTPError as error:
-        status = error.response.status_code if error.response is not None else None
-        if status in (401, 403):
-            return jsonify({"error": "Azure DevOps authentication or access failed. Check the configured PAT and Test Management permissions."}), status
-        return jsonify({"error": "Azure DevOps assignment failed. Please try again."}), 502
-    except LookupError as error:
-        return jsonify({"error": str(error)}), 404
-    except ValueError as error:
-        return jsonify({"error": str(error)}), 400
-    except Exception:
-        return jsonify({"error": "Azure DevOps assignment failed. Please try again."}), 502
+    if generation != ado_session_generation():
+        return jsonify({"error": "ADO session changed. Reload the suite and verify again."}), 409
+    assignment_session = requests.Session()
+    client.assignment_session = assignment_session
+
+    @after_this_request
+    def close_assignment_session(response):
+        assignment_session.close()
+        return response
+
+    diagnostics = {
+        "patchRequests": 0, "verificationGetRequests": 0, "batches": 0, "retries": 0,
+        "duplicateIdsRemoved": len(raw_targets) - len(targets),
+        "selectedCases": len({target["testCaseId"] for target in targets.values()}),
+        "patchMs": 0, "verificationMs": 0,
+        "targetedPoints": len(targets), "alreadyAssignedSkipped": 0,
+    }
+    errors = {}
+
+    def update_batch(point_ids, retry=0):
+        diagnostics["patchRequests"] += 1
+        patch_started = time.monotonic()
+        try:
+            response = client.assign_test_points_tester(plan_id, suite_id, point_ids, identity_id)
+            diagnostics["patchMs"] += round((time.monotonic() - patch_started) * 1000)
+            _logger.info("[AssignTester] Bulk PATCH status=%s points=%d",
+                         response.get("httpStatus", 200), len(point_ids))
+        except (requests.RequestException, ValueError) as error:
+            diagnostics["patchMs"] += round((time.monotonic() - patch_started) * 1000)
+            status = error.response.status_code if isinstance(error, requests.HTTPError) and error.response is not None else None
+            _logger.warning("[AssignTester] Bulk PATCH status=%s points=%d error=%s",
+                            status, len(point_ids), _assignment_error(error))
+            # Only an explicit payload-size rejection warrants splitting.
+            if status == 413 and len(point_ids) > 1:
+                middle = len(point_ids) // 2
+                update_batch(point_ids[:middle])
+                update_batch(point_ids[middle:])
+                return
+            if status == 429 and retry < 2:
+                delay = _retry_delay(error.response, retry)
+                if delay is not None:
+                    time.sleep(delay)
+                    diagnostics["retries"] += 1
+                    update_batch(point_ids, retry + 1)
+                    return
+            for point_id in point_ids:
+                errors[point_id] = _assignment_error(error)
+            # Ambiguous timeouts/5xx are never blindly resent.
+        diagnostics["batches"] += 1
+
+    update_batch(list(targets))
+    fresh = []
+    verification_error = None
+    verification_started = time.monotonic()
+    for attempt in range(2):
+        try:
+            fresh = client.verify_bulk_test_point_assignment(
+                plan_id, suite_id, list(targets), diagnostics=diagnostics,
+            )
+            break
+        except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+            verification_error = "Fresh Azure DevOps verification failed; assignment is unverified."
+            if isinstance(error, requests.HTTPError) and error.response is not None:
+                status = error.response.status_code
+                if status not in (429, 502, 503, 504):
+                    verification_error = _assignment_error(error)
+                    break
+                delay = _retry_delay(error.response, attempt)
+            elif isinstance(error, (requests.Timeout, requests.ConnectionError)):
+                delay = 1
+            else:
+                break
+            if attempt == 0 and delay is not None:
+                diagnostics["retries"] += 1
+                time.sleep(delay)
+            else:
+                break
+    diagnostics["verificationMs"] = round((time.monotonic() - verification_started) * 1000)
+    partial_points = diagnostics.pop("_partialPoints", [])
+    if not fresh and partial_points:
+        try:
+            fresh = client._format_test_points(partial_points, {}, resolve_titles=False)
+        except (ValueError, KeyError, TypeError):
+            _logger.warning("[AssignTester] Partial verification data contains invalid Test Point records.")
+    fresh_by_id = {
+        point["testPointId"]: point for point in fresh if point["testPointId"] in targets
+    }
+    fresh = list(fresh_by_id.values())
+    categories = {"assigned": [], "alreadyAssigned": [], "failed": [], "unverified": []}
+    for point_id, target in targets.items():
+        point = fresh_by_id.get(point_id)
+        result = {**target}
+        if point is None or point.get("testerKnown") is not True:
+            category = "unverified"
+            result["error"] = verification_error or "Test Point tester information is missing from fresh ADO data."
+        elif target["configurationId"] is not None and point.get("configurationKnown") is False:
+            category = "unverified"
+            result["error"] = "Test Point configuration is missing from fresh ADO data."
+        elif (point["testCaseId"] != target["testCaseId"]
+              or (target["configurationId"] is not None
+                  and str(point["configurationId"]) != str(target["configurationId"]))):
+            category = "failed"
+            result["error"] = "Fresh Test Point mapping does not match the selected case/configuration."
+        elif str(point.get("testerId") or "").lower() == identity_id:
+            category = "assigned"
+        else:
+            category = "failed"
+            result["error"] = errors.get(point_id, "Azure DevOps did not persist the expected tester assignment.")
+            _logger.warning("[AssignTester] Tester mismatch point=%d case=%d", point_id, target["testCaseId"])
+        result["status"] = category
+        categories[category].append(result)
+    counts = {name: len(items) for name, items in categories.items()}
+    counts.update(targeted=len(targets), elapsedMs=round((time.monotonic() - started) * 1000))
+    complete = not counts["failed"] and not counts["unverified"]
+    message = "Assignment completed successfully." if complete else "Assignment verification incomplete or failed."
+    _logger.info(
+        "[AssignTester] plan=%d suite=%d targeted=%d counts=%s diagnostics=%s",
+        plan_id, suite_id, len(targets), counts, diagnostics,
+    )
+    return jsonify({
+        "message": message, "identity": verified, **categories, "counts": counts,
+        "diagnostics": diagnostics, "testPoints": fresh,
+        "planId": plan_id, "suiteId": suite_id, "sessionGeneration": generation,
+    }), 200 if complete else 207
+
+
+def _retry_delay(response, attempt):
+    """Bound automatic waits; long Retry-After instructions require a later manual retry."""
+    from email.utils import parsedate_to_datetime
+    from datetime import datetime, timezone
+
+    value = response.headers.get("Retry-After")
+    if value:
+        try:
+            delay = float(value)
+        except ValueError:
+            try:
+                delay = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
+            except (ValueError, TypeError):
+                return None
+        return max(0, delay) if delay <= 10 else None
+    return 2 ** attempt

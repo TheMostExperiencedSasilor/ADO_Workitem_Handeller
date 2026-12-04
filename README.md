@@ -159,7 +159,11 @@ ADO_PROJECT=your-project
 
 Never put credentials in frontend source, browser storage, JSON exports, or logs. Both the ADO PAT and the Copilot PAT entered on Setup are kept in backend process memory only. Status endpoints never return them; password fields clear after successful connection. This app is intended for a local, single-user machine.
 
-## Test Case browser
+## Result Tracker logging
+
+CSV imports accept named Test ID/Result columns or headerless `VSTS24155,Passed,timestamp` rows. The timestamp is optional and is not published.
+
+After **Sync with ADO**, unexecuted outcomes such as `Unspecified`, `Not Executed`, and `Not Run` are shown as **Active**. Passed imports for these points are eligible to log. Completed ADO outcomes remain skipped unless **Allow duplicated logging** is enabled; non-passing imports remain **Need Analysis**. Publishing rechecks the current ADO status.
 
 ## Test Planner tester assignment
 
@@ -167,7 +171,15 @@ In **Test Results → Test Planner**, load a Test Plan URL and select one or mor
 
 Selections are keyed by Test Point ID, so the same Test Case in multiple suites or configurations remains distinct. The assignment modal reports the selected Test Case count and targeted Test Point count, shows assignment progress, and retains recently verified testers only for the current browser session. Switching organizations or reconnecting a new ADO session invalidates that cache.
 
-For assignment performance, the confirmed operation uses one bulk Azure DevOps Test Point PATCH request for a suite and reuses the verified identity. It does not repeat identity verification or perform a full suite reload. Complete PATCH responses are confirmed directly; incomplete responses trigger one bulk verification read.
+Assignment uses the [documented bulk Test Point PATCH](https://learn.microsoft.com/en-us/rest/api/azure/devops/testplan/test-point/update?view=azure-devops-rest-7.1) with an array of `{ "id": testPointId, "tester": { "id": adoIdentityGuid } }`. The Graph descriptor is resolved to an Azure DevOps storage-key GUID during verification; provider `originId`, email, display name and Graph descriptor are not used as the tester ID. PAT permissions are **Graph Read**, **Identity Read**, and **Test Management Read & Write**; Full Access is not required.
+
+Every assignment, including a HTTP 200 PATCH response, requires an independent fresh Test Point GET using the same pagination and tester mapping as Summary. Only actual `tester.id` values establish assignment. Summary, Planner and loaded Charts reconcile those server records collectively; missing tester information is **Unknown / unverified**, not Unassigned. Test Case ownership and execution identities are not Current Tester fallbacks.
+
+Selections of 204, 411 or 798 points start as one bulk PATCH without an arbitrary batch cap. Only an explicit HTTP 413 payload rejection splits the batch. Verification uses an ID filter when the encoded URL fits common proxy limits; larger selections use paginated suite retrieval without a separate reload. Normal assignment requires one PATCH plus one verification GET (additional GETs for pagination). Stale planner values never cause a point to be skipped. Outcomes, configuration and execution history are omitted from the write payload.
+
+The modal reports mutually exclusive Assigned / Already assigned / Failed / Unverified totals and actual elapsed time. It uses indeterminate progress while assigning and verifying, and **Retry unresolved** resubmits only unresolved targets after user action. Ambiguous writes are reconciled, not blindly repeated; rate limiting has bounded retries respecting `Retry-After` (waits over 10 seconds require a later manual retry).
+
+**Controlled manual validation:** after restarting the backend and reconnecting, retrieve one point and record its actual point ID, case ID, configuration, original tester GUID and outcome. With explicit approval, assign only that point, inspect the PATCH and fresh GET, compare the returned tester GUID, and confirm the outcome/configuration are unchanged. Refresh native ADO, check Summary, Planner and Charts, then reload the suite. Only after this succeeds and separate approval is obtained should small/bulk performance validation proceed. Automated tests use mocked ADO responses; production persistence and live timings still require this validation.
 
 ## Test Case browser
 
