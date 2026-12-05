@@ -72,6 +72,7 @@ def test_invalid_urls(url):
 def test_summary_and_empty_suite(config, monkeypatch, url):
     client = create_app().test_client()
     monkeypatch.setattr(AdoClient, 'read_test_suite_name', Mock(return_value='V15.2_HYSYS_New Features'))
+    monkeypatch.setattr(AdoClient, 'read_test_plan_name', Mock(return_value='Release Plan'))
     for points, summary in [
         ([{'outcome': outcome} for outcome in ['Passed', 'Failed', 'Blocked', 'Not Run', 'Unspecified']],
          {'total': 5, 'passed': 1, 'failed': 1, 'other': 3}),
@@ -84,10 +85,44 @@ def test_summary_and_empty_suite(config, monkeypatch, url):
         assert response.json['summary'] == summary
         assert response.json['testPoints'] == points
         assert response.json['planId'] == 83602
+        assert response.json['planName'] == 'Release Plan'
         assert response.json['suiteName'] == 'V15.2_HYSYS_New Features'
         read.assert_called_once_with(83602, 106867)
         if not points:
             assert 'no test points' in response.json['message']
+
+
+def test_assignment_preview_includes_plan_and_suite_names(config, monkeypatch):
+    client = Mock()
+    client.read_test_plan_name.return_value = 'Release Plan'
+    client.read_test_suite_name.return_value = 'Regression'
+    service = Mock()
+    service.build_assignment_rows.return_value = {
+        'rows': [], 'assignedCount': 0, 'matchedTester': '',
+    }
+    monkeypatch.setattr('routes.test_assignment_workbook_routes._client', lambda: client)
+    monkeypatch.setattr('routes.test_assignment_workbook_routes._service', lambda: service)
+    response = create_app().test_client().post('/api/test-plans/assignment-preview',
+                                              json={'url': URL, 'tester': 'Tester'})
+    assert response.status_code == 200
+    assert response.json['planName'] == 'Release Plan'
+    assert response.json['suiteName'] == 'Regression'
+    client.read_test_plan_name.assert_called_once_with(83602)
+    client.read_test_suite_name.assert_called_once_with(83602, 106867)
+
+
+@pytest.mark.parametrize('name', [' Release Plan ', '', None])
+def test_read_test_plan_name_validates_response(config, monkeypatch, name):
+    response = Mock(status_code=200, json=Mock(return_value={'name': name}))
+    get = Mock(return_value=response)
+    monkeypatch.setattr('services.ado_client.requests.get', get)
+    client = AdoClient(config)
+    if name:
+        assert client.read_test_plan_name(83602) == 'Release Plan'
+    else:
+        with pytest.raises(ValueError, match='Invalid Azure DevOps test plan response'):
+            client.read_test_plan_name(83602)
+    assert get.call_args.args[0].endswith('/_apis/testplan/Plans/83602')
 
 
 def test_missing_configuration():

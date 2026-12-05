@@ -119,6 +119,23 @@ class AdoClient:
             seen_tokens.add(token)
             params["continuationToken"] = token
 
+    def read_test_plan_name(self, plan_id: int) -> str:
+        response = requests.get(
+            f"{self.base_url}/_apis/testplan/Plans/{plan_id}",
+            headers=self.headers,
+            params={"api-version": self.config.ado_api_version},
+            timeout=30,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError("Unexpected Azure DevOps response.")
+        data = response.json()
+        name = data.get("name") if isinstance(data, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Invalid Azure DevOps test plan response.")
+        return name.strip()
+
     def read_test_suite_name(self, plan_id: int, suite_id: int) -> str:
         response = requests.get(
             f"{self.base_url}/_apis/testplan/Plans/{plan_id}/Suites/{suite_id}",

@@ -161,6 +161,8 @@ Never put credentials in frontend source, browser storage, JSON exports, or logs
 
 ## Result Tracker logging
 
+The Test Results URL is shared between Summary, Test Planner, Result Tracker, and Charts. Enter or change it on any sub-page; even sub-pages initialized later use the same URL. Use that page's load/update action to read its data. A shared header displays the Test Plan and Test Suite names after a successful read on any sub-page, and clears when the URL or ADO connection changes.
+
 CSV imports accept named Test ID/Result columns or headerless `VSTS24155,Passed,timestamp` rows. The timestamp is optional and is not published.
 
 After **Sync with ADO**, unexecuted outcomes such as `Unspecified`, `Not Executed`, and `Not Run` are shown as **Active**. Passed imports for these points are eligible to log. Completed ADO outcomes remain skipped unless **Allow duplicated logging** is enabled; non-passing imports remain **Need Analysis**. Publishing rechecks the current ADO status.

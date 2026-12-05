@@ -41,7 +41,7 @@ async function loadPlanner() {
     configurationId: index + 1, configuration: `Config ${index + 1}`,
     tester: '', testerId: null, testerKnown: true, outcome: 'Passed', order: index,
   }));
-  const suite = { planId: 218969, suiteId: 218977, suiteName: 'Samples', sessionGeneration: 7,
+  const suite = { planId: 218969, planName: 'Release Plan', suiteId: 218977, suiteName: 'Samples', sessionGeneration: 7,
     testPoints: points, summary: { total: 2, passed: 2, failed: 0, other: 0 } };
   const calls = [];
   let assignmentResponse;
@@ -79,10 +79,12 @@ async function loadPlanner() {
     },
   });
   get('#plannerColumns').children = Array.from({ length: 7 }, () => element('col'));
-  for (const file of ['app.js', 'test-planner.js', 'test-result-charts.js', 'test-results-summary.js']) {
+  for (const file of ['app.js', 'test-results-context.js', 'test-planner.js', 'test-result-charts.js', 'test-results-summary.js']) {
     vm.runInContext(fs.readFileSync(`frontend/${file}`, 'utf8'), context);
   }
   await new Promise((resolve) => setImmediate(resolve));
+  get('#testPlanUrl').value = 'https://dev.azure.com/org/project/_testPlans/execute?planId=218969&suiteId=218977';
+  get('#testPlanUrl').listeners.input();
   const submit = (selector) => get(selector).listeners.submit({ preventDefault() {} });
   await submit('#testSuiteForm');
   await submit('#plannerSuiteForm');
@@ -99,6 +101,14 @@ async function loadPlanner() {
     complete(data) { assignmentResponse = { ...suite, ...data }; resolveAssignment(); },
   };
 }
+
+test('loading Planner retains the shared URL and displays plan and suite names', async () => {
+  const app = await loadPlanner();
+  assert.equal(app.get('#plannerTestPlanUrl').value, app.get('#testPlanUrl').value);
+  assert.equal(app.get('#testChartsUrl').value, app.get('#testPlanUrl').value);
+  assert.equal(app.get('#testResultsContext').textContent,
+    'Test Plan: Release Plan (218969) · Test Suite: Samples (218977)');
+});
 
 test('contradictory fresh GET keeps Summary, Planner and Charts Unassigned; one refresh and no double submit', async () => {
   const app = await loadPlanner();

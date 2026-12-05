@@ -377,13 +377,15 @@
     updateInFlight = true;
     refreshUpdateButton();
     setStatus('Updating assigned test cases from ADO…');
+    const url = urlInput.value.trim();
     try {
       const response = await fetch('/api/test-plans/assignment-preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: urlInput.value.trim(), tester: testerInput.value.trim() }),
+        body: JSON.stringify({ url, tester: testerInput.value.trim() }),
       });
       const data = await readJsonResponse(response);
+      window.TestResultsContext?.update(data, url);
       assignmentRows = Array.isArray(data.rows) ? data.rows : [];
       assignmentById = new Map(assignmentRows.map((row) => [String(row.testCaseId), row]));
       sessionMeta = {
@@ -472,13 +474,15 @@
     if (!assignmentRows.length || !importedResults.size) return;
     syncButton.disabled = true;
     setStatus('Syncing imported results with the latest ADO status…');
+    const url = urlInput.value.trim();
     try {
       const response = await fetch('/api/test-plans/read-suite', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: urlInput.value.trim() }),
+        body: JSON.stringify({ url }),
       });
       const data = await readJsonResponse(response);
+      window.TestResultsContext?.update(data, url);
       const points = Array.isArray(data.testPoints) ? data.testPoints : [];
       const testerQuery = testerInput.value.trim();
       latestAdoByCase = new Map();
@@ -665,23 +669,7 @@
     }
   });
 
-  const primaryUrl = document.querySelector('#testPlanUrl');
-  const plannerUrl = document.querySelector('#plannerTestPlanUrl');
-  const chartsUrl = document.querySelector('#testChartsUrl');
-  if (primaryUrl) {
-    let syncingUrl = false;
-    const inputs = [primaryUrl, plannerUrl, urlInput, chartsUrl].filter(Boolean);
-    const syncFrom = (source) => {
-      if (syncingUrl) return;
-      syncingUrl = true;
-      inputs.forEach((input) => { if (input !== source) input.value = source.value; });
-      syncingUrl = false;
-    };
-    inputs.forEach((input) => input.addEventListener('input', () => syncFrom(input)));
-    if (primaryUrl.value.trim()) {
-      inputs.forEach((input) => { if (input !== primaryUrl) input.value = primaryUrl.value.trim(); });
-    }
-  }
+  window.TestResultsContext?.registerUrl(urlInput);
 
   const subTabs = [
     { tab: document.querySelector('#testResultsSummaryTab'), panel: document.querySelector('#testResultsSummaryPanel') },

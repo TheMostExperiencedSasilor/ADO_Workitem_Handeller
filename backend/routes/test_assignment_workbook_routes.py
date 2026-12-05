@@ -64,6 +64,9 @@ def assignment_preview():
     try:
         _, plan_id, suite_id, tester = _read_payload()
         result = _service().build_assignment_rows(plan_id, suite_id, tester)
+        client = _client()
+        plan_name = client.read_test_plan_name(plan_id)
+        suite_name = client.read_test_suite_name(plan_id, suite_id)
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
     except (RuntimeError, requests.RequestException) as error:
@@ -76,7 +79,9 @@ def assignment_preview():
     point_count = result.get("assignedPointCount", 0)
     return jsonify({
         "planId": plan_id,
+        "planName": plan_name,
         "suiteId": suite_id,
+        "suiteName": suite_name,
         **result,
         "message": (
             f"Found {result['assignedCount']} case(s) across {point_count} test point(s) assigned to "

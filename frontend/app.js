@@ -325,15 +325,17 @@ document.querySelector('#testSuiteForm').addEventListener('submit', async (event
   visibleTestPoints = [];
   testRowHeights.clear();
   setTestSuiteStatus('Loading test suite…');
+  const url = document.querySelector('#testPlanUrl').value.trim();
   try {
     const data = await api('/api/test-plans/read-suite', {
       method: 'POST',
-      body: JSON.stringify({ url: document.querySelector('#testPlanUrl').value.trim() }),
+      body: JSON.stringify({ url }),
     });
     if (!Array.isArray(data.testPoints) || !data.summary) throw new Error('Invalid response from the backend.');
     testSuitePoints = data.testPoints;
     summaryContext = data;
     renderTestSuite(data);
+    window.TestResultsContext?.update(data, url);
     window.TestSuiteState.publish('summary', data);
     copyTestSuiteButton.disabled = testSuitePoints.length === 0;
     copyFailedTestsButton.disabled = !testSuitePoints.some((point) => point.outcome === 'Failed');

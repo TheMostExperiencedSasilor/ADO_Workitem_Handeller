@@ -399,18 +399,7 @@
     });
   }
 
-  const primaryUrl = document.querySelector('#testPlanUrl');
-  if (primaryUrl) {
-    if (primaryUrl.value.trim()) elements.url.value = primaryUrl.value.trim();
-    primaryUrl.addEventListener('input', () => {
-      if (elements.url.value !== primaryUrl.value) elements.url.value = primaryUrl.value;
-    });
-    elements.url.addEventListener('input', () => {
-      if (primaryUrl.value === elements.url.value) return;
-      primaryUrl.value = elements.url.value;
-      primaryUrl.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-  }
+  window.TestResultsContext?.registerUrl(elements.url);
 
   const setStatus = (message, error = false) => {
     elements.status.textContent = message;
@@ -628,12 +617,14 @@
     state.generatedMeta = null;
     state.rowHeights.clear();
     setStatus('Loading test suite and planning fields…');
+    const url = elements.url.value.trim();
 
     try {
       const suite = await requestJson('/api/test-plans/read-suite', {
-        method: 'POST', body: JSON.stringify({ url: elements.url.value.trim() }),
+        method: 'POST', body: JSON.stringify({ url }),
       });
       if (!Array.isArray(suite.testPoints)) throw new Error('Invalid response from the backend.');
+      window.TestResultsContext?.update(suite, url);
 
       const metadata = await loadWorkItemMetadata(suite.testPoints);
       state.planId = suite.planId;
@@ -664,7 +655,6 @@
       elements.results.hidden = false;
       setStatus(suite.message || 'Test suite loaded.');
       window.TestSuiteState?.publish('planner', suite);
-      elements.url.value = '';
     } catch (error) {
       setStatus(error.message || 'Unable to load the test suite.', true);
     } finally {

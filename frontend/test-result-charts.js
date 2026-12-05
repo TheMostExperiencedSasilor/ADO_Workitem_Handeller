@@ -159,6 +159,7 @@
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || 'Unable to load chart data.');
       chartContext = data;
+      window.TestResultsContext?.update(data, url);
       renderCharts(data);
       window.TestSuiteState?.publish('charts', data);
       setStatus('Charts loaded for Test Plan ' + data.planId + ', Suite ' + data.suiteId + '.');

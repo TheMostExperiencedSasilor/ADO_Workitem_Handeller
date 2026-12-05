@@ -58,6 +58,7 @@ def read_suite():
         client = get_ado_client()
         points = client.read_test_points(plan_id, suite_id)
         suite_name = client.read_test_suite_name(plan_id, suite_id)
+        plan_name = client.read_test_plan_name(plan_id)
     except RuntimeError:
         return jsonify({"error": NOT_CONNECTED_MESSAGE}), 400
     except requests.Timeout:
@@ -85,7 +86,7 @@ def read_suite():
     passed = sum(point["outcome"] == "Passed" for point in points)
     failed = sum(point["outcome"] == "Failed" for point in points)
     return jsonify({
-        "planId": plan_id, "suiteId": suite_id, "suiteName": suite_name,
+        "planId": plan_id, "planName": plan_name, "suiteId": suite_id, "suiteName": suite_name,
         "sessionGeneration": generation,
         "summary": {"total": len(points), "passed": passed, "failed": failed,
                     "other": len(points) - passed - failed},
