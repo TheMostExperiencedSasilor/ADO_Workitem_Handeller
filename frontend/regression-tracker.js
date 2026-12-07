@@ -17,7 +17,7 @@
     </div>
     <div class="rt-controls">
       <button id="rtRefresh" type="button" disabled>Refresh</button>
-      <button id="rtSyncAdo" type="button" disabled>Sync from ADO to Round 1</button>
+      <button id="rtManageRuns" type="button" disabled>Associate ADO Runs</button>
       <label class="rt-checkbox"><input id="rtRound3" type="checkbox" disabled>Show Round 3</label>
       <button id="rtClear" type="button" class="secondary-button">Clear Filters</button>
       <details id="rtExportMenu" class="rt-export">
@@ -74,10 +74,24 @@
       <p id="rtExecutionStatus" role="status" aria-live="polite"></p>
       <label>Local outcome override<select id="rtOverride">
         ${M.overrideOutcomes.map(value => `<option>${value}</option>`).join('')}</select></label>
-      <p class="mini-status">Choose Passed, Failed, or Timeout. Clear an override to use the imported result.</p>
+      <p class="mini-status">Clear an override to use the imported result.</p>
       <div class="rt-controls"><button id="rtOverrideSave" type="button">Save override locally</button>
         <button id="rtOverrideClear" type="button" class="secondary-button">Clear local override</button>
         <button id="rtExecutionClose" type="button" class="secondary-button">Close</button></div>
+    </dialog>
+    <dialog id="rtRunDialog" class="rt-dialog" aria-labelledby="rtRunHeading">
+      <h3 id="rtRunHeading">Associate ADO Runs</h3>
+      <p class="mini-status">Select a run for each stage or enter its ADO run ID. A blank field leaves the stage unassigned.</p>
+      <datalist id="rtRunChoices"></datalist>
+      <div class="rt-controls rt-run-fields">
+        ${M.columns.filter(([key]) => M.stages.includes(key)).map(([key, label]) =>
+          `<label>${label}<input id="rtRun-${key}" type="text" inputmode="numeric" maxlength="10" list="rtRunChoices"></label>`).join('')}
+      </div>
+      <p id="rtRunStatus" class="mini-status" role="status" aria-live="polite"></p>
+      <div class="rt-controls">
+        <button id="rtRunSave" type="button">Save associations</button>
+        <button id="rtRunClose" type="button" class="secondary-button">Cancel</button>
+      </div>
     </dialog>
     <dialog id="rtNewDialog" class="rt-dialog"><h3>Regression cycles</h3>
       <div id="rtCycleList" class="rt-cycle-list"></div>
@@ -93,10 +107,6 @@
   let editingBusy = false;
   let suiteScope = null, cycles = [], requestedUrl = '';
   const exportButtons = [...panel.querySelectorAll('[data-format]')];
-  const canSyncRound1 = () => Boolean(context && loaded && normalized.length
-    && context.roundRuns.round1 == null
-    && normalized.every(row => row.round1 === 'Not Executed'
-      && !context.records[row.key]?.overrides?.round1));
   function node(tag, text, className) {
     const element = document.createElement(tag);
     if (text != null) element.textContent = text;
@@ -122,7 +132,9 @@
     $('rtLoadSuiteButton').disabled = saving || (busy && $('rtSuiteUrl').value.trim() === requestedUrl);
     $('rtManageCycles').disabled = !suiteScope || busy || saving || urlChanged();
     $('rtRefresh').disabled = !context || busy || saving || urlChanged();
-    $('rtSyncAdo').disabled = !canSyncRound1() || busy || saving || urlChanged();
+    $('rtManageRuns').disabled = !context || busy || saving || urlChanged();
+    $('rtRunSave').disabled = $('rtRunClose').disabled = saving;
+    M.stages.forEach(stage => { $('rtRun-' + stage).disabled = saving; });
     $('rtRound3').disabled = !context || busy || saving || urlChanged();
     $('rtEditClose').disabled = saving || editingBusy;
     $('rtExecutionClose').disabled = saving;
@@ -136,7 +148,7 @@
   function reset() {
     generation++; context = null; adoRows = []; normalized = []; filtered = []; loaded = false; busy = false; page = 1;
     filters = {}; sort = null; detailGeneration++; execution = null;
-    for (const id of ['rtEditDialog', 'rtExecutionDialog', 'rtFilterDialog', 'rtNewDialog']) $(id).close();
+    for (const id of ['rtEditDialog', 'rtExecutionDialog', 'rtFilterDialog', 'rtNewDialog', 'rtRunDialog']) $(id).close();
     $('rtWarnings').hidden = true; loadMappings(); render();
   }
   function renderScope() {
@@ -200,11 +212,13 @@
   async function refresh(token = ++generation) {
     if (!context) return;
     busy = true; loaded = false; adoRows = []; normalized = []; filtered = []; render();
+    $('rtWarnings').hidden = true;
     message('rtStatus', 'Loading test cases and retrieving associated execution results...');
     try {
       const data = await request(`/contexts/${context.id}/data`);
       if (token !== generation) return;
-      adoRows = data.rows; context.baseUrl = data.baseUrl; loaded = true; recompute();
+      context = { ...data.context, baseUrl: data.baseUrl };
+      adoRows = data.rows; loaded = true; loadMappings(); renderScope(); recompute();
       $('rtWarningList').replaceChildren(...data.warnings.map(text => node('li', text)));
       $('rtWarnings').hidden = !data.warnings.length;
       message('rtStatus', adoRows.length ? 'Tracker loaded. Investigation information is saved locally.' : 'This suite contains no test cases.');
@@ -212,37 +226,74 @@
     finally { if (token === generation) { busy = false; controls(); } }
   }
   $('rtRefresh').onclick = () => refresh();
-  $('rtSyncAdo').onclick = async () => {
-    if (!canSyncRound1() || busy || saving) {
-      message('rtStatus', 'Sync from ADO is available only when Round 1 is empty.', true);
+  let runDialogVersion = 0;
+  const loadingRunsMessage = 'Loading runs for the selected Test Plan…';
+  $('rtManageRuns').onclick = async () => {
+    const token = generation, dialogVersion = ++runDialogVersion;
+    const dialog = $('rtRunDialog');
+    const choices = $('rtRunChoices');
+    choices.replaceChildren();
+    for (const stage of M.stages) $('rtRun-' + stage).value = context.roundRuns[stage] ?? '';
+    message('rtRunStatus', loadingRunsMessage);
+    dialog.showModal();
+    try {
+      const { runs } = await request(`/contexts/${context.id}/runs`);
+      if (token !== generation || dialogVersion !== runDialogVersion || !dialog.open) return;
+      const options = runs.map(run => {
+        const option = node('option');
+        option.value = String(run.id);
+        option.label = [run.name, run.completedDate || run.startedDate, run.state].filter(Boolean).join(' | ');
+        return option;
+      });
+      choices.replaceChildren(...options);
+      if ($('rtRunStatus').textContent === loadingRunsMessage) {
+        message('rtRunStatus', runs.length ? '' : 'No runs were listed. Enter a known run ID to check it.');
+      }
+    } catch (error) {
+      if (token === generation && dialogVersion === runDialogVersion && dialog.open
+          && $('rtRunStatus').textContent === loadingRunsMessage) {
+        message('rtRunStatus', `${error.message} You can still enter a known run ID.`, true);
+      }
+    }
+  };
+  $('rtRunClose').onclick = () => $('rtRunDialog').close();
+  $('rtRunDialog').addEventListener('cancel', event => { if (saving) event.preventDefault(); });
+  $('rtRunSave').onclick = async () => {
+    if (saving) return;
+    const roundRuns = {};
+    for (const stage of M.stages) {
+      const value = String($('rtRun-' + stage).value).trim();
+      if (value && (!/^[0-9]{1,10}$/.test(value) || Number(value) < 1 || Number(value) > 2147483647)) {
+        message('rtRunStatus', 'Enter a positive ADO run ID or leave the field blank.', true);
+        $('rtRun-' + stage).focus();
+        return;
+      }
+      roundRuns[stage] = value ? Number(value) : null;
+    }
+    if (M.stages.every(stage => roundRuns[stage] === (context.roundRuns[stage] ?? null))) {
+      $('rtRunDialog').close();
       return;
     }
+    message('rtRunStatus', 'Validating and saving run associations…');
     const token = generation;
-    busy = true; controls();
-    message('rtStatus', 'Finding the latest completed ADO run with results for this suite...');
     try {
-      const result = await request(`/contexts/${context.id}/sync-round1`, {
-        method: 'POST', body: body({ revision: context.revision }),
-      });
-      if (token !== generation) return;
-      context = { ...result.context, baseUrl: result.data.baseUrl };
-      adoRows = result.data.rows; loaded = true;
-      $('rtWarningList').replaceChildren(...result.data.warnings.map(text => node('li', text)));
-      $('rtWarnings').hidden = !result.data.warnings.length;
-      recompute();
-      message('rtStatus', `Synced ADO run ${result.runId} as Round 1. Review the counts and results before exporting.`);
+      await save(documentWith({ roundRuns }), false);
     } catch (error) {
-      if (token === generation) message('rtStatus', 'Sync from ADO failed: ' + error.message, true);
-    } finally { if (token === generation) { busy = false; controls(); } }
+      if (token === generation) message('rtRunStatus', error.message, true);
+      return;
+    }
+    $('rtRunDialog').close();
+    await refresh();
   };
-  async function save(document) {
+  async function save(document, renderAfterSave = true) {
     if (saving || !context) throw new Error('A tracker save is already in progress.');
     const id = context.id, token = generation;
     saving = true; controls();
     try {
       const saved = await request('/contexts/' + id, { method: 'PUT', body: body(document) });
       if (token !== generation || context?.id !== id) throw new Error('Connection changed during saving. Reload this cycle to check the saved revision.');
-      context = { ...saved, baseUrl: context.baseUrl }; recompute();
+      context = { ...saved, baseUrl: context.baseUrl };
+      if (renderAfterSave) recompute();
       return saved;
     } finally { saving = false; controls(); }
   }
@@ -274,9 +325,13 @@
   };
   function recompute() {
     normalized = context ? M.normalize(adoRows, context) : [];
-    filtered = M.process(normalized, filters, sort); render();
+    applyView();
   }
-  function resort() { filtered = M.process(normalized, filters, sort); page = 1; render(); }
+  function applyView() {
+    filtered = M.process(normalized, filters, sort, context?.showRound3);
+    render();
+  }
+  function resort() { page = 1; applyView(); }
   function renderRoundSummary() {
     const counts = M.roundOutcomeCounts(normalized);
     const stages = M.roundStages.filter(stage => stage !== 'round3' || context?.showRound3);
@@ -553,7 +608,7 @@
       else {
         const value = $('rtOverride').value;
         if (!M.overrideOutcomes.includes(value)) {
-          message('rtExecutionStatus', 'Choose Passed, Failed, or Timeout before saving.', true);
+          message('rtExecutionStatus', 'Choose an outcome before saving.', true);
           return;
         }
         overrides[stage] = value;

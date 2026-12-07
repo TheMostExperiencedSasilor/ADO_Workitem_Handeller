@@ -1,4 +1,5 @@
 from functools import wraps
+from urllib.parse import unquote, urlparse
 
 import requests
 from flask import Blueprint, current_app, jsonify, request, send_file
@@ -74,7 +75,16 @@ def contexts(client, store, scope):
 @regression_tracker_bp.post("/load-suite")
 @guarded
 def load_suite(client, store, scope):
-    plan_id, suite_id = parse_test_plan_url(payload().get("url"))
+    url = payload().get("url")
+    plan_id, suite_id = parse_test_plan_url(url)
+    parsed = urlparse(url.strip())
+    path = parsed.path.rstrip("/").split("/")[1:-2]
+    organization = client.config.ado_organization.casefold()
+    project = unquote(client.config.ado_project).casefold()
+    path = [unquote(part).casefold() for part in path]
+    if not ((parsed.hostname == "dev.azure.com" and path == [organization, project])
+            or (parsed.hostname == f"{organization}.visualstudio.com" and path == [project])):
+        raise ValueError("The Test Plan URL must belong to the organization and project connected on Setup.")
     data, _ = TrackerReader(client).get(f"testplan/Plans/{plan_id}/Suites/{suite_id}")
     name = data.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -104,35 +114,32 @@ def save_context(client, store, scope, context_id):
     data = payload()
     old = store.get(scope, context_id)
     document = validated_document(data)
+    revision = data.get("revision")
+    if type(revision) is not int or revision < 1:
+        raise ValueError("A saved tracker revision is required.")
+    if revision != old["revision"]:
+        raise RevisionConflict("This tracker changed in another tab. Refresh before saving; your draft has not been saved.")
     reader = TrackerReader(client)
-    for stage, run_id in document["roundRuns"].items():
-        if run_id is not None and run_id != old["roundRuns"].get(stage):
-            reader.run(run_id, old["planId"])
-    return jsonify(store.save(scope, context_id, data.get("revision"), document))
+    changed_runs = {run_id for stage, run_id in document["roundRuns"].items()
+                    if run_id is not None and run_id != old["roundRuns"].get(stage)}
+    for run_id in sorted(changed_runs):
+        reader.run(run_id, old["planId"])
+    return jsonify(store.save(scope, context_id, revision, document))
 
 
 @regression_tracker_bp.get("/contexts/<context_id>/data")
 @guarded
 def tracker_data(client, store, scope, context_id):
     context = store.get(scope, context_id)
-    return jsonify(TrackerReader(client).dataset(context))
+    return jsonify(context=context, **TrackerReader(client).dataset(context))
 
-@regression_tracker_bp.post("/contexts/<context_id>/sync-round1")
+@regression_tracker_bp.get("/contexts/<context_id>/runs")
 @guarded
-def sync_round1(client, store, scope, context_id):
-    data = payload()
+def available_runs(client, store, scope, context_id):
     context = store.get(scope, context_id)
-    if context["roundRuns"].get("round1") is not None or any(
-        "round1" in (record.get("overrides") or {}) for record in context["records"].values()
-    ):
-        raise ValueError("Round 1 already contains results. Sync from ADO is only available when Round 1 is empty.")
-    reader = TrackerReader(client)
-    run_id, result = reader.sync_initial_round1(context)
-    round_runs = {**context["roundRuns"], "round1": run_id}
-    document = {"name": context["name"], "roundRuns": round_runs,
-                "showRound3": context["showRound3"], "records": context["records"]}
-    saved = store.save(scope, context_id, data.get("revision"), document)
-    return jsonify(context=saved, data=result, runId=run_id)
+    runs = TrackerReader(client).runs(context["planId"])
+    return jsonify(runs=sorted(runs, key=lambda run: (
+        run["completedDate"] or run["startedDate"], run["id"]), reverse=True))
 
 
 @regression_tracker_bp.get("/contexts/<context_id>/executions/<int:run_id>/<int:result_id>")

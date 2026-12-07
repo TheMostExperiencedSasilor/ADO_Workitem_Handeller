@@ -14,6 +14,7 @@ from services.test_assignment_workbook import AUTOMATION_SCRIPT_ALIASES, _field_
 from services.test_case_browser import positive_id, display_value
 
 STAGES = ("round1", "round2", "round3", "single", "manual")
+STAGE_LABELS = dict(zip(STAGES, ("Round 1", "Round 2", "Round 3", "Single Run", "Manual Run")))
 OUTCOMES = ("Not Executed", "In Progress", "Passed", "Failed", "Blocked",
             "Aborted", "Inconclusive", "Timeout", "Error", "Warning", "Not Applicable",
             "Paused", "Unspecified")
@@ -189,7 +190,7 @@ class TrackerReader:
         return by_case, by_point
 
     @staticmethod
-    def _map_run_results(rows, by_case, by_point, plan_id, suite_id, stage, run_id, results):
+    def _map_run_results(by_case, by_point, plan_id, suite_id, stage, run_id, results):
         seen_results = set()
         unmatched = 0
         for result in results:
@@ -232,32 +233,19 @@ class TrackerReader:
                 self.run(run_id, context["planId"])
                 run_results[run_id] = self.pages(f"test/Runs/{run_id}/results", skip=True)
             unmatched = self._map_run_results(
-                rows, by_case, by_point, context["planId"], context["suiteId"],
+                by_case, by_point, context["planId"], context["suiteId"],
                 stage, run_id, run_results[run_id],
             )
+            if not run_results[run_id]:
+                warnings.append(f"{STAGE_LABELS[stage]} (run {run_id}): no execution results are available.")
             if unmatched:
-                warnings.append(f"{stage}: {unmatched} execution(s) could not be mapped uniquely to this suite. They remain unassigned.")
+                warnings.append(f"{STAGE_LABELS[stage]} (run {run_id}): {unmatched} execution(s) could not be mapped uniquely to this suite. They remain unassigned.")
         return {"rows": rows, "warnings": warnings}
 
     def dataset(self, context):
         rows, warnings = self.cases(context["planId"], context["suiteId"])
         data = self._run_data(rows, warnings, context, context["roundRuns"])
         return {**data, "baseUrl": self.client.base_url}
-
-    def sync_initial_round1(self, context):
-        base_rows, base_warnings = self.cases(context["planId"], context["suiteId"])
-        runs = sorted(self.runs(context["planId"]),
-                      key=lambda item: (item["completedDate"] or item["startedDate"], item["id"]),
-                      reverse=True)
-        for run in runs:
-            if run["state"].casefold() != "completed":
-                continue
-            run_id = run["id"]
-            rows = [{**row, "executions": {}} for row in base_rows]
-            data = self._run_data(rows, list(base_warnings), context, {"round1": run_id})
-            if any(row["executions"].get("round1") for row in data["rows"]):
-                return run_id, {**data, "baseUrl": self.client.base_url}
-        raise ValueError("No completed ADO run for this Test Plan has results mapped to this suite.")
 
     def defects(self, ids):
         if not ids:
