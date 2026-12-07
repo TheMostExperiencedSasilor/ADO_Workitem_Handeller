@@ -32,6 +32,7 @@
     <p id="rtStatus" class="mini-status" role="status" aria-live="polite">Paste a Test Plan URL to load its suite using your ADO setup.</p>
     <details id="rtWarnings" hidden><summary>Mapping information</summary><ul id="rtWarningList"></ul></details>
     <p id="rtCount" class="mini-status"></p>
+    <div id="rtTesterFilter" class="rt-tester-filter"></div>
     <section class="rt-round-summary" aria-labelledby="rtRoundSummaryHeading">
       <div><h3 id="rtRoundSummaryHeading">Outcome counts by round</h3>
         <p class="mini-status">Counts cover all test points/configurations, regardless of filters or pagination.</p></div>
@@ -379,9 +380,10 @@
       sortButton.onclick = () => { sort = M.nextSort(sort, key); resort(); };
       const heading = node('div', null, 'rt-header');
       heading.append(sortButton);
-      const filter = key === 'tester' ? testerFilter(label)
+      const filter = key === 'tester' ? null
         : M.stages.includes(key) ? outcomeFilter(key, label) : textFilter(key, label);
-      cell.append(heading, filter.element);
+      cell.append(heading);
+      if (filter) cell.append(filter.element);
       headerCells.set(key, { cell, sortButton, label, filter });
     }
     if (columns.length !== visibleColumns.length) {
@@ -398,7 +400,7 @@
         sortButton.replaceChildren(document.createTextNode(label), icon(direction));
         cell.setAttribute('aria-sort', { asc: 'ascending', desc: 'descending', none: 'none' }[direction]);
       }
-      filter.update(filters[key]);
+      filter?.update(filters[key]);
     }
   }
 
@@ -416,7 +418,9 @@
     const choices = override && !M.overrideOutcomes.includes(override)
       ? [...M.overrideOutcomes, override] : M.overrideOutcomes;
     for (const value of choices) {
-      select.add(new Option(!override && value === row[stage] ? `${value} (local)` : value, value));
+      const option = new Option(!override && value === row[stage] ? `${value} (local)` : value, value);
+      option.hidden = !M.overrideOutcomes.includes(value);
+      select.add(option);
     }
     select.value = override;
     select.onchange = async () => {
@@ -455,6 +459,7 @@
   }
 
   function render() {
+    assignedTester.update(filters.tester);
     renderRoundSummary();
     const columns = M.displayColumns.filter(([key]) => key !== 'round3' || context?.showRound3);
     renderHeaders(columns);
@@ -556,7 +561,9 @@
     const select = node('select');
     select.id = 'rtFilter-tester';
     select.setAttribute('aria-label', `Filter ${label}`);
-    element.append(select);
+    const heading = node('label', label);
+    heading.htmlFor = select.id;
+    element.append(heading, select);
     let sourceRows;
     let names = new Map();
     select.onchange = () => {
@@ -573,7 +580,7 @@
         const counts = new Map();
         for (const name of names.values()) counts.set(name, (counts.get(name) || 0) + 1);
         const choices = [...names].sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]));
-        select.replaceChildren(new Option('All testers', ''), ...choices.map(([key, name]) =>
+        select.replaceChildren(new Option('All', ''), ...choices.map(([key, name]) =>
           new Option(counts.get(name) > 1 ? `${name} (${key})` : name, key)));
       }
       const value = filter?.testerKey || '';
@@ -777,5 +784,7 @@
   window.addEventListener('beforeunload', event => {
     if ($('rtEditDialog').open) { event.preventDefault(); event.returnValue = ''; }
   });
+  const assignedTester = testerFilter('Assigned Tester');
+  $('rtTesterFilter').append(assignedTester.element);
   render();
 })();

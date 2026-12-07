@@ -2,7 +2,7 @@
   'use strict';
   const stages = ['round1', 'round2', 'round3', 'single', 'manual'];
   const roundStages = ['round1', 'round2', 'round3'];
-  const overrideOutcomes = ['Passed', 'Failed', 'Blocked', 'Not Executed', 'In Progress', 'Timeout'];
+  const overrideOutcomes = ['Passed', 'Failed', 'Blocked', 'Timeout'];
   const roundOutcomes = ['Passed', 'Failed', 'Timeout'];
   const outcomes = ['Not Executed', 'In Progress', 'Passed', 'Failed', 'Blocked', 'Aborted',
     'Inconclusive', 'Timeout', 'Error', 'Warning', 'Not Applicable', 'Paused', 'Unspecified'];
