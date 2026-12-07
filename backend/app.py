@@ -12,6 +12,7 @@ from routes.test_plan_routes import test_plans_bp
 from routes.test_assignment_workbook_routes import assignment_workbook_bp
 from routes.logged_ado_results_routes import logged_ado_results_bp
 from routes.repo_history_routes import repo_history_bp
+from routes.regression_tracker_routes import regression_tracker_bp
 from services.backend_revision import backend_revision
 from werkzeug.exceptions import HTTPException
 
@@ -34,6 +35,7 @@ def create_app() -> Flask:
     app.register_blueprint(assignment_workbook_bp)
     app.register_blueprint(logged_ado_results_bp)
     app.register_blueprint(repo_history_bp)
+    app.register_blueprint(regression_tracker_bp)
 
     @app.get("/api/health")
     def health():

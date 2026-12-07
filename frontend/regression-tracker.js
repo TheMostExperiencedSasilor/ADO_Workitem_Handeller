@@ -1,0 +1,604 @@
+(() => {
+  'use strict';
+  const panel = document.getElementById('regressionTrackerPanel');
+  if (!panel) return;
+  const M = window.RegressionTrackerModel;
+  panel.innerHTML = `
+    <h2>Result Tracker</h2>
+    <p class="mini-status">ID and Title are read-only. Edit other cells to save changes locally; nothing is published to ADO.</p>
+    <form id="rtSuiteForm" class="rt-suite-form">
+      <label for="rtSuiteUrl">Azure DevOps Test Plan URL</label>
+      <input id="rtSuiteUrl" type="text" placeholder="https://dev.azure.com/.../_testPlans/execute?planId=...&suiteId=..." required>
+      <button id="rtLoadSuiteButton" type="submit">Load Test Suite</button>
+    </form>
+    <div id="rtScope" class="rt-scope" hidden>
+      <strong id="rtScopeText"></strong>
+      <button id="rtManageCycles" type="button" class="secondary-button" disabled>Manage cycles</button>
+    </div>
+    <div class="rt-controls">
+      <button id="rtRefresh" type="button" disabled>Refresh</button>
+      <button id="rtSyncAdo" type="button" disabled>Sync from ADO to Round 1</button>
+      <label class="rt-checkbox"><input id="rtRound3" type="checkbox" disabled>Show Round 3</label>
+      <button id="rtClear" type="button" class="secondary-button">Clear Filters</button>
+      <details id="rtExportMenu" class="rt-export">
+        <summary class="secondary-button">Export</summary>
+        <div>${['xlsx', 'csv'].map(format => `
+          <strong>${format === 'xlsx' ? 'Excel (.xlsx)' : 'CSV (.csv)'}</strong>
+          <button type="button" data-format="${format}" data-subset="all" disabled>All Results</button>
+          <button type="button" data-format="${format}" data-subset="filtered" disabled>Filtered Results</button>`).join('')}</div>
+      </details>
+    </div>
+    <div id="rtLoading" class="tc-loading" role="progressbar" aria-label="Loading Result Tracker" hidden><span></span></div>
+    <p id="rtStatus" class="mini-status" role="status" aria-live="polite">Paste a Test Plan URL to load its suite using your ADO setup.</p>
+    <details id="rtWarnings" hidden><summary>Mapping information</summary><ul id="rtWarningList"></ul></details>
+    <p id="rtCount" class="mini-status"></p>
+    <section class="rt-round-summary" aria-labelledby="rtRoundSummaryHeading">
+      <div><h3 id="rtRoundSummaryHeading">Outcome counts by round</h3>
+        <p class="mini-status">Counts cover all test points/configurations, regardless of filters or pagination.</p></div>
+      <div class="rt-round-summary-content">
+        <table class="rt-round-count-table"><caption class="visually-hidden">Passed, failed, and timeout counts by round</caption>
+          <thead><tr><th scope="col">Round</th><th scope="col">Passed</th><th scope="col">Failed</th><th scope="col">Timeout</th></tr></thead>
+          <tbody id="rtRoundCounts"></tbody></table>
+        <div id="rtRoundChart" class="rt-round-chart" role="img" aria-label="Outcome distribution by round"></div>
+      </div>
+    </section>
+    <div class="rt-table-wrap" tabindex="0" role="region" aria-label="Regression results">
+      <table class="rt-table"><caption class="visually-hidden">Regression results, separate identities for each test point and configuration</caption>
+        <thead id="rtHeaders"></thead><tbody id="rtRows"></tbody></table>
+    </div>
+    <div class="tc-history-pagination">
+      <label>Results per page<select id="rtSize">${[10, 20, 30, 50, 100].map(size =>
+        `<option${size === 20 ? ' selected' : ''}>${size}</option>`).join('')}</select></label>
+      <button id="rtFirst" type="button" class="secondary-button">First</button>
+      <button id="rtPrev" type="button" class="secondary-button">Previous</button>
+      <span id="rtPageInfo"></span>
+      <button id="rtNext" type="button" class="secondary-button">Next</button>
+      <button id="rtLast" type="button" class="secondary-button">Last</button>
+      <label>Jump to page<input id="rtPage" type="number" min="1" step="1"></label>
+      <button id="rtGo" type="button" class="secondary-button">Go</button><span id="rtPageError" role="alert"></span>
+    </div>
+    <dialog id="rtFilterDialog" class="rt-dialog"><h3 id="rtFilterHeading"></h3>
+      <div id="rtFilterFields"></div><div class="rt-controls">
+        <button id="rtFilterApply" type="button">Apply</button>
+        <button id="rtFilterClear" type="button" class="secondary-button">Clear</button>
+        <button id="rtFilterClose" type="button" class="secondary-button">Cancel</button>
+      </div>
+    </dialog>
+    <dialog id="rtEditDialog" class="rt-dialog"><h3 id="rtEditHeading"></h3>
+      <div id="rtEditFields"></div><p id="rtEditStatus" role="status" aria-live="polite"></p>
+      <div class="rt-controls"><button id="rtEditSave" type="button">Save locally</button>
+        <button id="rtEditClose" type="button" class="secondary-button">Cancel</button></div>
+    </dialog>
+    <dialog id="rtExecutionDialog" class="rt-dialog"><h3 id="rtExecutionHeading"></h3>
+      <div id="rtExecutionList"></div><div id="rtExecutionDetail"></div>
+      <p id="rtExecutionStatus" role="status" aria-live="polite"></p>
+      <label>Local outcome override<select id="rtOverride">
+        ${M.overrideOutcomes.map(value => `<option>${value}</option>`).join('')}</select></label>
+      <p class="mini-status">Choose Passed, Failed, or Timeout. Clear an override to use the imported result.</p>
+      <div class="rt-controls"><button id="rtOverrideSave" type="button">Save override locally</button>
+        <button id="rtOverrideClear" type="button" class="secondary-button">Clear local override</button>
+        <button id="rtExecutionClose" type="button" class="secondary-button">Close</button></div>
+    </dialog>
+    <dialog id="rtNewDialog" class="rt-dialog"><h3>Regression cycles</h3>
+      <div id="rtCycleList" class="rt-cycle-list"></div>
+      <label>New cycle name<input id="rtNewName" type="text" maxlength="120"></label>
+      <p id="rtNewStatus" role="status"></p><div class="rt-controls">
+        <button id="rtNewSave" type="button">Create new cycle</button><button id="rtNewClose" type="button" class="secondary-button">Close</button>
+      </div>
+    </dialog>`;
+  const $ = id => document.getElementById(id);
+  let context = null, adoRows = [], normalized = [], filtered = [], filters = {}, sort = null, page = 1;
+  let generation = 0, busy = false, saving = false, exporting = false, loaded = false;
+  let filterKey = null, editingRow = null, execution = null, detailGeneration = 0;
+  let editingBusy = false;
+  let suiteScope = null, cycles = [], requestedUrl = '';
+  const exportButtons = [...panel.querySelectorAll('[data-format]')];
+  const canSyncRound1 = () => Boolean(context && loaded && normalized.length
+    && context.roundRuns.round1 == null
+    && normalized.every(row => row.round1 === 'Not Executed'
+      && !context.records[row.key]?.overrides?.round1));
+  function node(tag, text, className) {
+    const element = document.createElement(tag);
+    if (text != null) element.textContent = text;
+    if (className) element.className = className;
+    return element;
+  }
+  function message(id, text, error = false) {
+    $(id).textContent = text; $(id).classList.toggle('error', error);
+  }
+  async function request(path, options = {}) {
+    const response = await fetch('/api/result-tracker' + path, {
+      ...options, headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Result Tracker request failed.');
+    return data;
+  }
+  const body = value => JSON.stringify(value);
+  const urlChanged = () => Boolean(suiteScope && $('rtSuiteUrl').value.trim() !== suiteScope.url);
+  function controls() {
+    $('rtLoading').hidden = !busy;
+    $('rtSuiteUrl').disabled = saving;
+    $('rtLoadSuiteButton').disabled = saving || (busy && $('rtSuiteUrl').value.trim() === requestedUrl);
+    $('rtManageCycles').disabled = !suiteScope || busy || saving || urlChanged();
+    $('rtRefresh').disabled = !context || busy || saving || urlChanged();
+    $('rtSyncAdo').disabled = !canSyncRound1() || busy || saving || urlChanged();
+    $('rtRound3').disabled = !context || busy || saving || urlChanged();
+    $('rtEditClose').disabled = saving || editingBusy;
+    $('rtExecutionClose').disabled = saving;
+    for (const button of exportButtons) {
+      button.disabled = exporting || busy || !loaded || urlChanged() || !(button.dataset.subset === 'all' ? normalized.length : filtered.length);
+    }
+  }
+  function loadMappings() {
+    $('rtRound3').checked = Boolean(context?.showRound3);
+  }
+  function reset() {
+    generation++; context = null; adoRows = []; normalized = []; filtered = []; loaded = false; busy = false; page = 1;
+    filters = {}; sort = null; detailGeneration++; execution = null;
+    for (const id of ['rtEditDialog', 'rtExecutionDialog', 'rtFilterDialog', 'rtNewDialog']) $(id).close();
+    $('rtWarnings').hidden = true; loadMappings(); render();
+  }
+  function renderScope() {
+    $('rtScope').hidden = !suiteScope;
+    $('rtScopeText').textContent = suiteScope
+      ? `Test Plan: ${suiteScope.planId} | Suite: ${suiteScope.suiteName} (${suiteScope.suiteId})${context ? ` | Cycle: ${context.name}` : ''}` : '';
+  }
+  function openCycles() {
+    $('rtCycleList').replaceChildren();
+    for (const cycle of cycles) {
+      const button = node('button', cycle.name, 'secondary-button');
+      button.type = 'button'; button.setAttribute('aria-pressed', String(cycle.id === context?.id));
+      button.onclick = () => { $('rtNewDialog').close(); return selectCycle(cycle.id); };
+      $('rtCycleList').append(button);
+    }
+    $('rtNewName').value = ''; message('rtNewStatus', 'Choose a saved cycle or create a separate one.');
+    $('rtNewDialog').showModal();
+  }
+  async function loadSuite(event) {
+    event?.preventDefault();
+    if (saving) return;
+    const url = $('rtSuiteUrl').value.trim(), previousId = context?.id;
+    suiteScope = null; cycles = []; reset(); renderScope();
+    requestedUrl = url;
+    const token = generation; busy = true; controls(); message('rtStatus', 'Loading Test Suite...');
+    try {
+      const data = await request('/load-suite', { method: 'POST', body: body({ url }) });
+      if (token !== generation) return;
+      if (url !== $('rtSuiteUrl').value.trim()) { message('rtStatus', 'URL changed. Click Load Test Suite again.'); return; }
+      suiteScope = { planId: data.planId, suiteId: data.suiteId, suiteName: data.suiteName, url };
+      cycles = data.contexts;
+      const selected = cycles.find(cycle => cycle.id === previousId) || (cycles.length === 1 ? cycles[0] : null);
+      if (selected) { context = selected; loadMappings(); renderScope(); await refresh(token); }
+      else { renderScope(); message('rtStatus', 'Suite loaded. Choose a saved regression cycle.'); openCycles(); }
+    } catch (error) { if (token === generation) message('rtStatus', error.message, true); }
+    finally { if (token === generation) { busy = false; controls(); } }
+  }
+  $('rtSuiteForm').addEventListener('submit', loadSuite);
+  $('rtSuiteUrl').addEventListener('input', () => {
+    controls();
+    if (urlChanged()) message('rtStatus', 'URL changed. Click Load Test Suite to load the new scope.');
+  });
+  $('rtManageCycles').onclick = async () => {
+    const token = generation;
+    try {
+      const data = await request(`/contexts?planId=${suiteScope.planId}&suiteId=${suiteScope.suiteId}`);
+      if (token !== generation) return;
+      cycles = data.contexts; openCycles();
+    } catch (error) { if (token === generation) message('rtStatus', error.message, true); }
+  };
+  async function selectCycle(id) {
+    reset(); renderScope();
+    const token = generation; busy = true; controls(); message('rtStatus', 'Loading saved tracker information...');
+    try {
+      const data = await request('/contexts/' + id);
+      if (token !== generation) return;
+      context = data; loadMappings(); renderScope(); await refresh(token);
+    } catch (error) { if (token === generation) message('rtStatus', error.message, true); }
+    finally { if (token === generation) { busy = false; controls(); } }
+  }
+  async function refresh(token = ++generation) {
+    if (!context) return;
+    busy = true; loaded = false; adoRows = []; normalized = []; filtered = []; render();
+    message('rtStatus', 'Loading test cases and retrieving associated execution results...');
+    try {
+      const data = await request(`/contexts/${context.id}/data`);
+      if (token !== generation) return;
+      adoRows = data.rows; context.baseUrl = data.baseUrl; loaded = true; recompute();
+      $('rtWarningList').replaceChildren(...data.warnings.map(text => node('li', text)));
+      $('rtWarnings').hidden = !data.warnings.length;
+      message('rtStatus', adoRows.length ? 'Tracker loaded. Investigation information is saved locally.' : 'This suite contains no test cases.');
+    } catch (error) { if (token === generation) message('rtStatus', 'ADO retrieval failed: ' + error.message, true); }
+    finally { if (token === generation) { busy = false; controls(); } }
+  }
+  $('rtRefresh').onclick = () => refresh();
+  $('rtSyncAdo').onclick = async () => {
+    if (!canSyncRound1() || busy || saving) {
+      message('rtStatus', 'Sync from ADO is available only when Round 1 is empty.', true);
+      return;
+    }
+    const token = generation;
+    busy = true; controls();
+    message('rtStatus', 'Finding the latest completed ADO run with results for this suite...');
+    try {
+      const result = await request(`/contexts/${context.id}/sync-round1`, {
+        method: 'POST', body: body({ revision: context.revision }),
+      });
+      if (token !== generation) return;
+      context = { ...result.context, baseUrl: result.data.baseUrl };
+      adoRows = result.data.rows; loaded = true;
+      $('rtWarningList').replaceChildren(...result.data.warnings.map(text => node('li', text)));
+      $('rtWarnings').hidden = !result.data.warnings.length;
+      recompute();
+      message('rtStatus', `Synced ADO run ${result.runId} as Round 1. Review the counts and results before exporting.`);
+    } catch (error) {
+      if (token === generation) message('rtStatus', 'Sync from ADO failed: ' + error.message, true);
+    } finally { if (token === generation) { busy = false; controls(); } }
+  };
+  async function save(document) {
+    if (saving || !context) throw new Error('A tracker save is already in progress.');
+    const id = context.id, token = generation;
+    saving = true; controls();
+    try {
+      const saved = await request('/contexts/' + id, { method: 'PUT', body: body(document) });
+      if (token !== generation || context?.id !== id) throw new Error('Connection changed during saving. Reload this cycle to check the saved revision.');
+      context = { ...saved, baseUrl: context.baseUrl }; recompute();
+      return saved;
+    } finally { saving = false; controls(); }
+  }
+  function documentWith(patch) {
+    return { name: context.name, revision: context.revision, roundRuns: context.roundRuns,
+      showRound3: context.showRound3, records: context.records, ...patch };
+  }
+  async function saveRecord(key, patch) {
+    const old = context.records[key] || { comments: '', solution: '', defects: [], overrides: {}, selections: {} };
+    return save(documentWith({ records: { ...context.records, [key]: { ...old, ...patch } } }));
+  }
+  $('rtRound3').onchange = async () => {
+    const show = $('rtRound3').checked;
+    try { await save(documentWith({ showRound3: show })); }
+    catch (error) { $('rtRound3').checked = context.showRound3; message('rtStatus', error.message, true); }
+  };
+  $('rtNewClose').onclick = () => $('rtNewDialog').close();
+  $('rtNewSave').onclick = async () => {
+    const token = generation; $('rtNewSave').disabled = true;
+    try {
+      const created = await request('/contexts', { method: 'POST', body: body({
+        planId: suiteScope.planId, suiteId: suiteScope.suiteId, name: $('rtNewName').value,
+      }) });
+      if (token !== generation) return;
+      cycles.push(created);
+      $('rtNewDialog').close(); await selectCycle(created.id);
+    } catch (error) { if (token === generation) message('rtNewStatus', error.message, true); }
+    finally { $('rtNewSave').disabled = false; }
+  };
+  function recompute() {
+    normalized = context ? M.normalize(adoRows, context) : [];
+    filtered = M.process(normalized, filters, sort); render();
+  }
+  function resort() { filtered = M.process(normalized, filters, sort); page = 1; render(); }
+  function renderRoundSummary() {
+    const counts = M.roundOutcomeCounts(normalized);
+    const stages = M.roundStages.filter(stage => stage !== 'round3' || context?.showRound3);
+    const body = $('rtRoundCounts');
+    const chart = $('rtRoundChart');
+    body.replaceChildren(); chart.replaceChildren();
+    for (const stage of stages) {
+      const label = M.columns.find(([key]) => key === stage)[1];
+      const values = counts[stage];
+      const total = M.roundOutcomes.reduce((sum, outcome) => sum + values[outcome], 0);
+      const row = node('tr');
+      row.append(node('th', label), ...M.roundOutcomes.map(outcome => node('td', String(values[outcome]))));
+      body.append(row);
+      const barRow = node('div', null, 'rt-round-chart-row');
+      barRow.append(node('span', label, 'rt-round-chart-label'));
+      const bar = node('div', null, 'rt-round-chart-bar');
+      for (const outcome of M.roundOutcomes) {
+        const segment = node('span', '', `rt-round-chart-segment rt-round-chart-${outcome.toLowerCase()}`);
+        const count = values[outcome];
+        segment.style.width = total ? `${(count / total) * 100}%` : '0%';
+        segment.title = `${outcome}: ${count}`;
+        segment.setAttribute('aria-label', `${outcome}: ${count}`);
+        bar.append(segment);
+      }
+      barRow.append(bar, node('span', String(total), 'rt-round-chart-total'));
+      chart.append(barRow);
+    }
+  }
+  function icon(kind) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16'); svg.setAttribute('width', '14'); svg.setAttribute('height', '14');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', kind === 'filter' ? 'M1 2h14L10 8v5l-4 2V8z'
+      : kind === 'asc' ? 'M8 3l6 9H2z' : kind === 'desc' ? 'M8 13l6-9H2z' : 'M8 1l4 5H4zM8 15l4-5H4z');
+    path.setAttribute('fill', 'currentColor'); svg.append(path); return svg;
+  }
+  function link(id, text) {
+    const anchor = node('a', text ?? id); anchor.href = `${context.baseUrl}/_workitems/edit/${id}`;
+    anchor.target = '_blank'; anchor.rel = 'noopener noreferrer'; return anchor;
+  }
+  function statusClass(value) {
+    return ({ Passed: 'tc-passed', Failed: 'tc-failed', Blocked: 'rt-blocked',
+      'In Progress': 'rt-progress', 'Not Executed': 'rt-neutral' })[value] || 'rt-neutral';
+  }
+  function render() {
+    renderRoundSummary();
+    const columns = M.columns.filter(([key]) => key !== 'round3' || context?.showRound3);
+    const header = node('tr');
+    for (const [key, label] of columns) {
+      const th = node('th'); th.scope = 'col'; th.dataset.key = key;
+      th.setAttribute('aria-sort', sort?.key === key ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none');
+      const area = node('div', null, 'rt-header');
+      const sorter = node('button', label, 'rt-sort'); sorter.type = 'button'; sorter.title = `Sort ${label}: ascending, descending, default`;
+      sorter.append(icon(sort?.key === key ? sort.direction : 'none'));
+      sorter.onclick = () => { sort = M.nextSort(sort, key); resort(); };
+      const filter = node('button', null, 'rt-filter'); filter.type = 'button'; filter.setAttribute('aria-label', `Filter ${label}`);
+      filter.title = filters[key] ? `Active filter: ${label}` : `Filter ${label}`;
+      filter.classList.toggle('active', Boolean(filters[key])); filter.append(icon('filter')); filter.onclick = () => openFilter(key, label);
+      area.append(sorter, filter); th.append(area); header.append(th);
+    }
+    $('rtHeaders').replaceChildren(header);
+    const result = M.page(filtered, page, Number($('rtSize').value)); page = result.current;
+    const fragment = document.createDocumentFragment();
+    for (const row of result.rows) {
+      const tr = node('tr'); tr.dataset.key = row.key;
+      for (const [key] of columns) {
+        const td = node('td'); td.dataset.key = key;
+        if (key === 'id') td.append(link(row.id));
+        else if (key === 'title') {
+          td.append(node('div', row.title, 'rt-title'));
+          td.append(node('small', `${row.configuration} | Point ${row.testPointId || 'not recorded'}`, 'rt-point'));
+          td.title = row.title + '\n' + row.configuration + ' | Point ' + row.testPointId;
+        } else if (M.stages.includes(key)) {
+          const button = node('button', row[key], 'rt-cell ' + statusClass(row[key])); button.type = 'button';
+          button.title = row.sources[key]; button.onclick = () => openExecution(row, key);
+          td.append(button, node('small', row.sources[key], 'rt-point'));
+        } else if (key === 'script' || key === 'comments' || key === 'solution') {
+          const button = node('button', row[key] || 'Edit', 'rt-cell rt-text'); button.type = 'button';
+          button.title = row[key] || `Edit ${key}`; button.onclick = () => openEdit(row); td.append(button);
+          if (key === 'script') {
+            button.setAttribute('aria-label', `Edit Automation Script Name for test case ${row.id}`);
+            td.append(node('small', row.sources.script, 'rt-point'));
+          }
+        } else if (key === 'defects') {
+          for (const id of row.defects) { td.append(link(id), document.createTextNode(' ')); }
+          const button = node('button', 'Edit', 'rt-cell'); button.type = 'button'; button.onclick = () => openEdit(row); td.append(button);
+        } else { td.textContent = row[key]; td.title = row[key]; }
+        tr.append(td);
+      }
+      fragment.append(tr);
+    }
+    if (!result.rows.length) {
+      const tr = node('tr'), td = node('td', busy ? 'Loading tracker...' : !loaded
+        ? 'Load a Test Plan URL to view results.' : normalized.length ? 'No test cases match these filters.' : 'This suite contains no test cases.');
+      td.colSpan = columns.length; tr.append(td); fragment.append(tr);
+    }
+    $('rtRows').replaceChildren(fragment);
+    const totalCases = new Set(normalized.map(row => row.id)).size, matchedCases = new Set(filtered.map(row => row.id)).size;
+    $('rtCount').textContent = `Showing ${matchedCases} of ${totalCases} test cases (${filtered.length} of ${normalized.length} test points/configurations)`;
+    $('rtPageInfo').textContent = `Page ${result.total ? page : 0} of ${result.total}`;
+    $('rtPage').value = result.total ? page : ''; $('rtPage').max = result.total;
+    $('rtFirst').disabled = $('rtPrev').disabled = page <= 1;
+    $('rtNext').disabled = $('rtLast').disabled = page >= result.total;
+    $('rtGo').disabled = !result.total; $('rtPageError').textContent = '';
+    controls();
+  }
+  function go(value) { page = value; render(); }
+  $('rtFirst').onclick = () => go(1); $('rtPrev').onclick = () => go(page - 1);
+  $('rtNext').onclick = () => go(page + 1); $('rtLast').onclick = () => go(Math.ceil(filtered.length / Number($('rtSize').value)));
+  $('rtSize').onchange = () => go(1);
+  function typedPage() {
+    const value = Number($('rtPage').value), total = Math.ceil(filtered.length / Number($('rtSize').value));
+    if (!Number.isInteger(value) || value < 1 || value > total) { $('rtPageError').textContent = 'Enter an available whole page number.'; return; }
+    go(value);
+  }
+  $('rtGo').onclick = typedPage; $('rtPage').onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); typedPage(); } };
+  $('rtClear').onclick = () => { filters = {}; resort(); };
+  function openFilter(key, label) {
+    filterKey = key; $('rtFilterHeading').textContent = 'Filter - ' + label;
+    const fields = $('rtFilterFields'); fields.replaceChildren();
+    const current = filters[key] || {};
+    if (M.stages.includes(key)) {
+      const available = [...new Set([...M.outcomes, ...normalized.map(row => row[key])])];
+      const selected = current.values || available;
+      const all = node('input'); all.type = 'checkbox'; all.id = 'rtSelectAll';
+      const allLabel = node('label', 'Select All', 'rt-checkbox'); allLabel.prepend(all); fields.append(allLabel);
+      for (const value of available) {
+        const checkbox = node('input'); checkbox.type = 'checkbox'; checkbox.value = value;
+        checkbox.checked = selected.includes(value); checkbox.dataset.outcome = '1';
+        const field = node('label', value, 'rt-checkbox'); field.prepend(checkbox); fields.append(field);
+      }
+      const checks = [...fields.querySelectorAll('[data-outcome]')];
+      const sync = () => { all.checked = checks.every(input => input.checked); all.indeterminate = !all.checked && checks.some(input => input.checked); };
+      all.onchange = () => { checks.forEach(input => { input.checked = all.checked; }); sync(); };
+      checks.forEach(input => { input.onchange = sync; }); sync();
+      fields.append(node('p', 'No checked outcomes matches no rows. Clear removes this filter.', 'mini-status'));
+    } else {
+      const mode = node('select'); mode.id = 'rtFilterMode';
+      const modes = key === 'id' ? [['contains', 'Partial ID'], ['exact', 'Exact ID']]
+        : key === 'defects' ? [['contains', 'Defect ID'], ['linked', 'Linked'], ['unlinked', 'Not linked']]
+          : ['comments', 'solution'].includes(key) ? [['contains', 'Text search'], ['empty', 'Empty'], ['notEmpty', 'Not empty']]
+            : [['contains', 'Text search']];
+      for (const [value, title] of modes) mode.add(new Option(title, value));
+      mode.value = current.mode || 'contains'; const modeLabel = node('label', 'Match'); modeLabel.append(mode);
+      const input = node('input'); input.id = 'rtFilterText'; input.type = 'search'; input.value = current.text || '';
+      const searchLabel = node('label', 'Search'); searchLabel.append(input); fields.append(modeLabel, searchLabel);
+      const sync = () => { input.disabled = !['contains', 'exact'].includes(mode.value); };
+      mode.onchange = sync; sync();
+    }
+    $('rtFilterDialog').showModal();
+  }
+  $('rtFilterClose').onclick = () => $('rtFilterDialog').close();
+  $('rtFilterApply').onclick = () => {
+    if (M.stages.includes(filterKey)) filters[filterKey] = {
+      values: [...$('rtFilterFields').querySelectorAll('[data-outcome]')].filter(input => input.checked).map(input => input.value),
+    };
+    else {
+      const mode = $('rtFilterMode').value, text = $('rtFilterText').value;
+      if (['contains', 'exact'].includes(mode) && !text.trim()) delete filters[filterKey];
+      else filters[filterKey] = { mode, text };
+    }
+    $('rtFilterDialog').close(); resort();
+  };
+  $('rtFilterClear').onclick = () => { delete filters[filterKey]; $('rtFilterDialog').close(); resort(); };
+  function openEdit(row) {
+    if (urlChanged()) { message('rtStatus', 'Load the changed Test Plan URL before editing tracker information.', true); return; }
+    if (saving) { message('rtStatus', 'Wait for the current tracker save to finish.', true); return; }
+    editingRow = row; $('rtEditHeading').textContent = `Edit tracker row - ${row.id} | ${row.configuration} | Point ${row.testPointId}`;
+    $('rtEditFields').replaceChildren();
+    for (const [key, label] of [['script', 'Automation Script Name'], ['comments', 'Comments'],
+      ['solution', 'Solution'], ['defects', 'Defect IDs']]) {
+      const multiline = key === 'comments' || key === 'solution';
+      const input = node(multiline ? 'textarea' : 'input'); input.id = 'rtEdit_' + key;
+      input.value = key === 'defects' ? row.defects.join(', ') : row[key]; input.maxLength = 30000;
+      if (multiline) input.rows = 5;
+      const field = node('label', label); field.append(input); $('rtEditFields').append(field);
+      if (key === 'script') {
+        const reset = node('button', 'Use ADO script name', 'secondary-button');
+        reset.id = 'rtScriptReset'; reset.type = 'button';
+        reset.onclick = () => { input.value = row.importedScript; };
+        $('rtEditFields').append(reset);
+      }
+    }
+    message('rtEditStatus', 'Edits are saved locally, not to ADO. Defects are checked read-only; inaccessible IDs can be retained with a warning.');
+    $('rtEditDialog').showModal();
+  }
+  $('rtEditClose').onclick = () => $('rtEditDialog').close();
+  $('rtEditSave').onclick = async () => {
+    const row = editingRow, token = generation, comments = $('rtEdit_comments').value,
+      solution = $('rtEdit_solution').value, script = $('rtEdit_script').value;
+    editingBusy = true; $('rtEditSave').disabled = true; controls();
+    try {
+      const defects = M.parseDefects($('rtEdit_defects').value);
+      let warning = '';
+      if (defects.length) {
+        const validation = await request('/defects/validate', { method: 'POST', body: body({ ids: defects }) });
+        const wrong = validation.defects.filter(item => item.accessible && !item.valid);
+        if (wrong.length) throw new Error(`Not a Bug/Post Development Bug in this project: ${wrong.map(item => item.id).join(', ')}.`);
+        const inaccessible = validation.defects.filter(item => !item.accessible);
+        if (inaccessible.length) warning = ' Inaccessible IDs retained: ' + inaccessible.map(item => item.id).join(', ') + '.';
+      }
+      if (token !== generation) return;
+      await saveRecord(row.key, { comments, solution, defects,
+        scriptOverride: script === row.importedScript ? null : script });
+      message('rtStatus', 'Tracker row saved locally.' + warning); $('rtEditDialog').close();
+    } catch (error) { if (token === generation) message('rtEditStatus', error.message, true); }
+    finally { editingBusy = false; $('rtEditSave').disabled = false; controls(); }
+  };
+  $('rtEditDialog').addEventListener('cancel', event => { if (editingBusy || saving) event.preventDefault(); });
+  $('rtExecutionDialog').addEventListener('cancel', event => { if (saving) event.preventDefault(); });
+  function openExecution(row, stage) {
+    if (urlChanged()) { message('rtStatus', 'Load the changed Test Plan URL before editing execution information.', true); return; }
+    if (saving) { message('rtStatus', 'Wait for the current tracker save to finish.', true); return; }
+    execution = { row, stage }; detailGeneration++;
+    $('rtExecutionHeading').textContent = `${M.columns.find(([key]) => key === stage)[1]} - ${row.id} | ${row.configuration}`;
+    $('rtExecutionList').replaceChildren(); $('rtExecutionDetail').replaceChildren();
+    message('rtExecutionStatus', row.sources[stage]);
+    const savedOverride = context.records[row.key]?.overrides?.[stage] || '';
+    $('rtOverride').value = M.overrideOutcomes.includes(savedOverride) ? savedOverride : '';
+    $('rtOverrideSave').disabled = !$('rtOverride').value;
+    $('rtOverrideClear').disabled = !savedOverride;
+    const candidates = row.executions[stage] || [];
+    for (const candidate of candidates) {
+      const item = node('div', null, 'rt-candidate');
+      item.append(node('p', `Run ${candidate.runId} / Result ${candidate.resultId}: ${candidate.outcome} | ${candidate.date || 'Date not recorded'} | ${candidate.tester || 'Tester not recorded'}`));
+      const details = node('button', 'Execution details', 'secondary-button'); details.type = 'button';
+      details.onclick = () => showDetail(candidate);
+      const choose = node('button', 'Use this execution locally', 'secondary-button'); choose.type = 'button';
+      choose.disabled = row.selected[stage]?.resultId === candidate.resultId;
+      choose.onclick = async () => {
+        choose.disabled = true;
+        try {
+          const selections = { ...(context.records[row.key]?.selections || {}), [stage]: { runId: candidate.runId, resultId: candidate.resultId } };
+          await saveRecord(row.key, { selections });
+          openExecution(normalized.find(item => item.key === row.key), stage);
+          message('rtExecutionStatus', 'Execution selection saved locally. Any local override still takes precedence.');
+        } catch (error) { message('rtExecutionStatus', error.message, true); choose.disabled = false; }
+      };
+      item.append(details, choose); $('rtExecutionList').append(item);
+    }
+    if (!candidates.length) $('rtExecutionList').append(node('p', 'No execution is uniquely mapped to this test point. Associate a run, or record a local outcome.'));
+    if (!$('rtExecutionDialog').open) $('rtExecutionDialog').showModal();
+  }
+  async function showDetail(candidate) {
+    const token = ++detailGeneration, contextToken = generation;
+    message('rtExecutionStatus', 'Loading execution details and attachment names...');
+    try {
+      const data = await request(`/contexts/${context.id}/executions/${candidate.runId}/${candidate.resultId}`);
+      if (token !== detailGeneration || contextToken !== generation || !$('rtExecutionDialog').open) return;
+      const fields = node('dl');
+      for (const [label, value] of [['Run', data.runId], ['Result', data.resultId], ['Outcome', data.outcome],
+        ['Executed', data.date], ['Tester', data.tester], ['Configuration', data.configuration],
+        ['Failure message', data.errorMessage], ['Stack trace', data.stackTrace]]) {
+        fields.append(node('dt', label), node('dd', value || 'Not recorded'));
+      }
+      const anchor = node('a', 'Open execution and logs in ADO'); anchor.href = data.url; anchor.target = '_blank'; anchor.rel = 'noopener noreferrer';
+      const attachments = node('ul'); for (const item of data.attachments) attachments.append(node('li', item.name));
+      $('rtExecutionDetail').replaceChildren(fields, anchor, node('h4', 'Available attachments (open execution in ADO to download)'), attachments);
+      message('rtExecutionStatus', 'Execution details loaded.');
+    } catch (error) { if (token === detailGeneration && contextToken === generation) message('rtExecutionStatus', error.message, true); }
+  }
+  $('rtExecutionClose').onclick = () => { detailGeneration++; $('rtExecutionDialog').close(); };
+  $('rtOverride').onchange = () => {
+    $('rtOverrideSave').disabled = !M.overrideOutcomes.includes($('rtOverride').value);
+  };
+  async function saveOverride(clear) {
+    $('rtOverrideSave').disabled = true;
+    $('rtOverrideClear').disabled = true;
+    try {
+      const { row, stage } = execution;
+      const overrides = { ...(context.records[row.key]?.overrides || {}) };
+      if (clear) delete overrides[stage];
+      else {
+        const value = $('rtOverride').value;
+        if (!M.overrideOutcomes.includes(value)) {
+          message('rtExecutionStatus', 'Choose Passed, Failed, or Timeout before saving.', true);
+          return;
+        }
+        overrides[stage] = value;
+      }
+      await saveRecord(row.key, { overrides });
+      $('rtExecutionDialog').close();
+      message('rtStatus', clear ? 'Local outcome cleared; the imported result is shown.' : 'Local outcome saved. ADO was not modified.');
+    } catch (error) { message('rtExecutionStatus', error.message, true); }
+    finally {
+      $('rtOverrideSave').disabled = !M.overrideOutcomes.includes($('rtOverride').value);
+      $('rtOverrideClear').disabled = !context.records[execution.row.key]?.overrides?.[execution.stage];
+    }
+  }
+  $('rtOverrideSave').onclick = () => saveOverride(false);
+  $('rtOverrideClear').onclick = () => saveOverride(true);
+  for (const button of exportButtons) button.onclick = async () => {
+    if (exporting || !loaded) return;
+    exporting = true; controls(); message('rtStatus', 'Preparing tracker export...');
+    const token = generation, selected = button.dataset.subset === 'all' ? M.process(normalized, {}, null) : filtered;
+    try {
+      const response = await fetch('/api/result-tracker/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body({
+        format: button.dataset.format, name: context.name, showRound3: context.showRound3, sourceBaseUrl: context.baseUrl,
+        rows: selected.map(row => ({ ...Object.fromEntries(M.columns.map(([key]) => [key, row[key]])),
+          title: `${row.title}\n[Configuration: ${row.configuration}; Test Point: ${row.testPointId || 'not recorded'}]` })),
+      }) });
+      if (!response.ok) { const data = await response.json(); throw new Error(data.error || 'Export generation failed.'); }
+      const blob = await response.blob(), url = URL.createObjectURL(blob), anchor = node('a');
+      const disposition = response.headers.get('Content-Disposition') || '';
+      const utf8 = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+      const plain = disposition.match(/filename="?([^";]+)"?/i);
+      anchor.download = utf8 ? decodeURIComponent(utf8[1]) : plain ? plain[1] : `Result_Tracker.${button.dataset.format}`;
+      anchor.href = url; document.body.append(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
+      $('rtExportMenu').open = false;
+      if (token === generation) message('rtStatus', `Exported ${selected.length} rows.`);
+    } catch (error) { if (token === generation) message('rtStatus', 'Export failed: ' + error.message, true); }
+    finally { exporting = false; controls(); }
+  };
+  // Every connection attempt changes the access scope, even for the same project.
+  // Discard only ADO cache; persisted cycles remain in backend storage.
+  $('connectAdoButton')?.addEventListener('click', () => {
+    suiteScope = null; cycles = []; reset(); renderScope();
+    message('rtStatus', 'ADO connection changed. Load the Test Plan URL again.');
+  });
+  window.addEventListener('beforeunload', event => {
+    if ($('rtEditDialog').open) { event.preventDefault(); event.returnValue = ''; }
+  });
+  render();
+})();

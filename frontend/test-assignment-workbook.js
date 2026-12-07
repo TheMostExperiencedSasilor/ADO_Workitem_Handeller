@@ -20,7 +20,7 @@
   section.innerHTML = `
     <div class="assignment-workbook-heading">
       <div>
-        <h3>Test Result Tracker</h3>
+        <h3>Result Logger</h3>
         <p>Load the assigned ADO cases, bring in automation results, sync the latest ADO status, then review exactly what will be logged.</p>
       </div>
       <span class="mini-status">Result staging + publishing</span>
@@ -678,6 +678,7 @@
     { tab: document.querySelector('#testResultsSummaryTab'), panel: document.querySelector('#testResultsSummaryPanel') },
     { tab: document.querySelector('#testResultsPlannerTab'), panel: document.querySelector('#testResultsPlannerPanel') },
     { tab: document.querySelector('#testResultsTrackerTab'), panel: document.querySelector('#testResultsTrackerPanel') },
+    { tab: document.querySelector('#regressionTrackerTab'), panel: document.querySelector('#regressionTrackerPanel') },
     { tab: document.querySelector('#testResultsChartsTab'), panel: document.querySelector('#testResultsChartsPanel') },
   ].filter((item) => item.tab && item.panel);
 

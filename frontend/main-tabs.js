@@ -155,7 +155,7 @@
   };
 
   // main-tabs.js is loaded at the end of index.html, after the Test Results DOM
-  // exists. Initialize immediately so Result Tracker can discover Test Planner
+  // exists. Initialize immediately so Result Logger can discover Test Planner
   // before test-assignment-workbook.js wires the subtab controller.
   if (document.querySelector('main.layout')) {
     initialize();

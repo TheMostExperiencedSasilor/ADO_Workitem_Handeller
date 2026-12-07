@@ -84,6 +84,7 @@
 
 .chart-passed { background: #2e9d61; }
 .chart-failed { background: #cf4b43; }
+.chart-timeout { background: #805ad5; }
 .chart-blocked { background: #d69e2e; }
 .chart-not-run { background: #8b95a7; }
 .chart-other { background: #667eea; }

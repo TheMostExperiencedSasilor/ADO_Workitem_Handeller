@@ -62,7 +62,7 @@
     <div class="summary-quick-actions">
       <strong>Quick actions</strong>
       <button id="summaryOpenPlanner" type="button">Open Test Planner</button>
-      <button id="summaryOpenTracker" type="button" class="secondary-button">Open Result Tracker</button>
+      <button id="summaryOpenTracker" type="button" class="secondary-button">Open Result Logger</button>
       <button id="summaryOpenCharts" type="button" class="secondary-button">View Charts</button>
       <button id="summaryRefreshSuite" type="button" class="secondary-button">Refresh Suite</button>
     </div>

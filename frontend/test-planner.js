@@ -172,7 +172,7 @@
              placeholder="https://dev.azure.com/.../_testPlans/execute?planId=83602&amp;suiteId=106867" required>
       <button id="plannerLoadSuiteButton" type="submit">Load Test Suite</button>
     </form>
-    <p id="plannerSuiteStatus" class="mini-status" role="status" aria-live="polite">The suite URL is shared with Summary, Result Tracker, and Charts.</p>
+    <p id="plannerSuiteStatus" class="mini-status" role="status" aria-live="polite">The suite URL is shared with Summary, Result Logger, and Charts.</p>
 
     <div id="plannerResults" hidden>
       <div id="plannerSummary" class="test-suite-summary"></div>
@@ -296,6 +296,7 @@
   const normalTabs = [
     ['#testResultsSummaryTab', '#testResultsSummaryPanel'],
     ['#testResultsTrackerTab', '#testResultsTrackerPanel'],
+    ['#regressionTrackerTab', '#regressionTrackerPanel'],
     ['#testResultsChartsTab', '#testResultsChartsPanel'],
   ];
 

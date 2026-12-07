@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const source = fs.readFileSync('frontend/test-assignment-workbook.js', 'utf8');
 const tabs = fs.readFileSync('frontend/main-tabs.js', 'utf8');
 
-test('Result Tracker follows ADO -> import -> sync -> preview -> publish', () => {
+test('Result Logger follows ADO -> import -> sync -> preview -> publish', () => {
   assert.match(source, /Update from ADO/);
   assert.match(source, /Sync with ADO/);
   assert.match(source, /Bring in results/);

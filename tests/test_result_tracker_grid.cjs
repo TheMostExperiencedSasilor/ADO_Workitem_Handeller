@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const source = fs.readFileSync('frontend/test-assignment-workbook.js', 'utf8');
 const index = fs.readFileSync('frontend/index.html', 'utf8');
 
-test('Result Tracker is an ingestion/staging page rather than an editable spreadsheet', () => {
+test('Result Logger is an ingestion/staging page rather than an editable spreadsheet', () => {
   assert.match(source, /Bring in results/);
   assert.match(source, /Ready-to-log preview/);
   assert.match(source, /This table is read-only/);
@@ -13,7 +13,7 @@ test('Result Tracker is an ingestion/staging page rather than an editable spread
   assert.doesNotMatch(index, /result-tracker-grid\.js/);
 });
 
-test('Result Tracker accepts CSV, TXT, and pasted TestResult output', () => {
+test('Result Logger accepts CSV, TXT, and pasted TestResult output', () => {
   assert.match(source, /id="importResultCsv"/);
   assert.match(source, /id="importResultTxt"/);
   assert.match(source, /id="testResultPaste"/);

@@ -33,6 +33,10 @@ RESULT_KEYS = {
     "manualRun": "Manual run",
 }
 
+AUTOMATION_SCRIPT_ALIASES = {
+    "AutomationScriptName", "Automation Script Name", "AutomationScript", "AutomatedTestName",
+}
+
 
 def _normalize(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.lower())
@@ -95,12 +99,7 @@ class TestAssignmentWorkbookService:
                 "testCaseId": case_id,
                 "title": str(fields.get("System.Title") or "Title unavailable"),
                 "productArea": _field_value(fields, {"ProductArea", "Product Area"}),
-                "automationScriptName": _field_value(fields, {
-                    "AutomationScriptName",
-                    "Automation Script Name",
-                    "AutomationScript",
-                    "AutomatedTestName",
-                }),
+                "automationScriptName": _field_value(fields, AUTOMATION_SCRIPT_ALIASES),
                 "order": order_by_id.get(case_id),
             })
 

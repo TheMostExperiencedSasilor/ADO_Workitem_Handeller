@@ -9,10 +9,11 @@
   const totalLabel = document.querySelector('#outcomeChartTotal');
   if (!form || !urlInput || !loadButton || !status || !content || !outcomeHost || !testerHost) return;
 
-  const outcomeOrder = ['Passed', 'Failed', 'Blocked', 'Not Run', 'Other'];
+  const outcomeOrder = ['Passed', 'Failed', 'Timeout', 'Blocked', 'Not Run', 'Other'];
   const outcomeClass = {
     Passed: 'chart-passed',
     Failed: 'chart-failed',
+    Timeout: 'chart-timeout',
     Blocked: 'chart-blocked',
     'Not Run': 'chart-not-run',
     Other: 'chart-other',

@@ -1,0 +1,102 @@
+(function (root) {
+  'use strict';
+  const stages = ['round1', 'round2', 'round3', 'single', 'manual'];
+  const roundStages = ['round1', 'round2', 'round3'];
+  const overrideOutcomes = ['Passed', 'Failed', 'Timeout'];
+  const roundOutcomes = ['Passed', 'Failed', 'Timeout'];
+  const outcomes = ['Not Executed', 'In Progress', 'Passed', 'Failed', 'Blocked', 'Aborted',
+    'Inconclusive', 'Timeout', 'Error', 'Warning', 'Not Applicable', 'Paused', 'Unspecified'];
+  const columns = [
+    ['id', 'ID'], ['title', 'Title'], ['script', 'Automation Script Name'],
+    ['round1', '1st Round Result'], ['round2', '2nd Round Result'], ['round3', '3rd Round Result'],
+    ['single', 'Single Run'], ['manual', 'Manual Run'], ['comments', 'Comments'],
+    ['solution', 'Solution'], ['defects', 'Defect'],
+  ];
+  function normalize(rows, context) {
+    return rows.map(row => {
+      const saved = context.records[row.key] || {};
+      const result = { ...row, script: saved.scriptOverride ?? row.script, importedScript: row.script,
+        comments: saved.comments || '', solution: saved.solution || '', defects: saved.defects || [],
+        sources: { script: saved.scriptOverride == null ? 'ADO' : 'Local override' }, selected: {} };
+      for (const stage of stages) {
+        const candidates = (row.executions[stage] || []).filter(item => item.runId === context.roundRuns[stage]);
+        const selection = saved.selections?.[stage];
+        const chosen = candidates.find(item => item.runId === selection?.runId && item.resultId === selection?.resultId)
+          || (candidates.length === 1 ? candidates[0] : null);
+        result.selected[stage] = chosen;
+        if (saved.overrides?.[stage]) {
+          result[stage] = saved.overrides[stage]; result.sources[stage] = 'Local override';
+        } else if (chosen) {
+          result[stage] = chosen.outcome; result.sources[stage] = 'ADO';
+        } else {
+          result[stage] = candidates.length > 1 ? 'Unassigned (multiple results)' : 'Not Executed';
+          result.sources[stage] = candidates.length > 1 ? 'Choose an execution' : 'No mapped execution';
+        }
+      }
+      return result;
+    });
+  }
+  function matches(row, filters) {
+    return Object.entries(filters).every(([key, filter]) => {
+      const value = key === 'defects' ? row.defects.join(', ') : String(row[key] ?? '');
+      if (filter.values) return filter.values.includes(value);
+      if (filter.mode === 'empty' || filter.mode === 'unlinked') return !value.trim();
+      if (filter.mode === 'notEmpty' || filter.mode === 'linked') return Boolean(value.trim());
+      if (key === 'id' && filter.mode === 'exact') return String(row.id) === filter.text.trim();
+      return value.toLocaleLowerCase().includes((filter.text || '').toLocaleLowerCase());
+    });
+  }
+  const textCompare = (a, b) => String(a).toLocaleLowerCase().localeCompare(String(b).toLocaleLowerCase());
+  function compare(a, b, key) {
+    if (key === 'id') return a.id - b.id;
+    if (key === 'defects') {
+      if (!a.defects.length || !b.defects.length) return a.defects.length - b.defects.length;
+      const left = [...a.defects].sort((x, y) => x - y), right = [...b.defects].sort((x, y) => x - y);
+      for (let i = 0; i < Math.min(left.length, right.length); i++) if (left[i] !== right[i]) return left[i] - right[i];
+      return left.length - right.length;
+    }
+    if (stages.includes(key)) {
+      const rank = value => outcomes.includes(value) ? outcomes.indexOf(value) : outcomes.length;
+      return rank(a[key]) - rank(b[key]) || textCompare(a[key], b[key]);
+    }
+    return textCompare(a[key] || '', b[key] || '');
+  }
+  function process(rows, filters = {}, sort = null) {
+    const filtered = rows.filter(row => matches(row, filters));
+    if (!sort) return filtered;
+    return filtered.map((row, index) => ({ row, index })).sort((a, b) =>
+      compare(a.row, b.row, sort.key) * (sort.direction === 'asc' ? 1 : -1) || a.index - b.index).map(item => item.row);
+  }
+  function page(rows, number, size) {
+    const total = Math.ceil(rows.length / size);
+    const current = Math.max(1, Math.min(number, total || 1));
+    return { current, total, rows: rows.slice((current - 1) * size, current * size) };
+  }
+  function roundOutcomeCounts(rows) {
+    const counts = Object.fromEntries(roundStages.map(stage =>
+      [stage, Object.fromEntries(roundOutcomes.map(value => [value, 0]))]));
+    for (const row of rows) {
+      for (const stage of roundStages) {
+        if (roundOutcomes.includes(row[stage])) counts[stage][row[stage]]++;
+      }
+    }
+    return counts;
+  }
+  function nextSort(sort, key) {
+    return sort?.key !== key ? { key, direction: 'asc' }
+      : sort.direction === 'asc' ? { key, direction: 'desc' } : null;
+  }
+  function parseDefects(value) {
+    if (!value.trim()) return [];
+    const tokens = value.trim().split(/[,\s;]+/);
+    if (tokens.length > 50 || tokens.some(token => !/^[0-9]{1,10}$/.test(token)
+        || Number(token) < 1 || Number(token) > 2147483647)) {
+      throw new Error('Enter positive numeric defect IDs separated by commas or spaces (at most 50).');
+    }
+    return [...new Set(tokens.map(Number))];
+  }
+  const api = { stages, roundStages, overrideOutcomes, roundOutcomes, outcomes, columns, normalize,
+    matches, process, page, roundOutcomeCounts, nextSort, parseDefects };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.RegressionTrackerModel = api;
+})(typeof window === 'undefined' ? globalThis : window);
