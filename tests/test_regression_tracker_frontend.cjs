@@ -9,6 +9,9 @@ function dataset(count = 60) {
   return Array.from({ length: count }, (_, index) => ({
     key: `${index + 1}:1:7`, id: index + 1, title: index % 2 ? 'Beta Case' : 'ALPHA case',
     script: index % 2 ? 'VSTS_B' : '', configuration: 'Config', testPointId: 1, configurationId: 7,
+    tester: index < 4 ? 'QA Tester' : '',
+    testerId: index < 4 ? (index % 2 ? 'tester-a' : 'tester-b') : null,
+    testerKnown: index < 5,
     executions: { round1: [{ runId: 10, resultId: index + 100, outcome: index % 2 ? 'Passed' : 'Failed' }] },
   }));
 }
@@ -266,6 +269,32 @@ test('UI independent filtering/sorting, active indicators, pagination and all/fi
   assert.equal(calls.slice(before).filter(([path]) => path !== '/export').length, 0);
 });
 
+test('Assigned Tester uses current point identities and combines with a status filter', async () => {
+  const { $, calls, exports, load, exportButtons } = ui();
+  await load();
+  const requestCount = calls.length;
+  const testers = $('rtFilter-tester');
+  assert.equal(testers.children[0].textContent, 'All testers');
+  assert.deepEqual(testers.children.slice(1).map(option => option.textContent),
+    ['QA Tester (tester-a)', 'QA Tester (tester-b)', 'Unassigned', 'Unknown / unverified']);
+  testers.value = 'tester-a';
+  testers.onchange();
+  assert.match($('rtCount').textContent, /Showing 2 of 60/);
+  $('rtFilter-round1').onclick();
+  $('rtFilterOptions-round1').querySelectorAll('[data-outcome]').forEach(input => {
+    input.checked = input.value === 'Passed';
+  });
+  $('rtFilterApply-round1').onclick();
+  assert.match($('rtCount').textContent, /Showing 2 of 60/);
+  assert.equal(calls.length, requestCount);
+  await exportButtons.find(button => button.dataset.format === 'xlsx' && button.dataset.subset === 'filtered').onclick();
+  assert.deepEqual(Array.from(exports[0].rows, row => row.id), [2, 4]);
+  assert.equal('tester' in exports[0].rows[0], false);
+  $('rtClear').onclick();
+  assert.equal(testers.value, '');
+  assert.match($('rtCount').textContent, /Showing 60 of 60/);
+});
+
 test('UI editing, persistence errors retain drafts, round 3 preservation and refresh preserve local information', async () => {
   const app = ui(), { $, load, contexts } = app;
   await load();
@@ -351,14 +380,14 @@ test('refresh uses the server revision and suspends a hidden Round 3 filter and 
   assert.match($('rtCount').textContent, /Showing 30 of 60/);
 });
 
-test('every non-ID/Title column has an editor; script edits survive refresh, export, clearing and resetting', async () => {
+test('editable columns have editors; script edits survive refresh, export, clearing and resetting', async () => {
   const app = ui(), { $, load, contexts, exportButtons, exports } = app;
   await load();
   $('rtRound3').checked = true; await $('rtRound3').onchange();
   const row = $('rtRows').children[1];
   for (const cell of row.children) {
     const buttons = cell.children.filter(child => child.tag === 'button');
-    if (['id', 'title'].includes(cell.dataset.key)) assert.equal(buttons.length, 0);
+    if (['id', 'title', 'tester'].includes(cell.dataset.key)) assert.equal(buttons.length, 0);
     else {
       assert.ok(buttons.length, `Missing editor for ${cell.dataset.key}`);
       buttons[0].onclick();

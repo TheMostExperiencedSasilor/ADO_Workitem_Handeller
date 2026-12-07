@@ -82,6 +82,21 @@ def test_case_mapping_batching_and_distinct_point_identities():
     assert warnings and "separately" in warnings[0]
 
 
+def test_tracker_rows_use_current_test_point_tester_without_extra_requests():
+    tester_id = "62a9f1bd-6a09-6642-93a0-01d15fd46498"
+    points = [
+        {**point(11), "tester": {"id": tester_id, "displayName": "QA Tester"}},
+        {**point(12), "tester": None},
+        point(13),
+    ]
+    reader, calls = reader_with(points)
+    rows, _ = reader.cases(2, 3)
+    assert [(row["tester"], row["testerId"], row["testerKnown"]) for row in rows] == [
+        ("QA Tester", tester_id, True), ("", None, True), ("", None, False),
+    ]
+    assert len(calls) == 4
+
+
 def test_automation_standard_field_and_missing_mapping():
     reader, _ = reader_with([point(11)])
     original = reader.get

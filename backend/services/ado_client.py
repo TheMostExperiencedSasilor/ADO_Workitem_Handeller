@@ -9,6 +9,24 @@ import requests
 from config import AppConfig
 
 
+def test_point_tester(point: dict[str, Any]) -> dict[str, Any]:
+    """Read the current tester on a Test Point, independently of its executions."""
+    raw_tester = point.get("tester")
+    tester_known = "tester" in point and (
+        raw_tester is None
+        or (isinstance(raw_tester, dict) and (not raw_tester or "id" in raw_tester))
+    )
+    tester = raw_tester or {}
+    tester_name = (
+        tester.get("displayName") or tester.get("uniqueName") or tester.get("id") or ""
+        if isinstance(tester, dict) else str(tester)
+    )
+    if tester_name == "00000000-0000-0000-0000-000000000000":
+        tester_name = ""
+    return {"tester": tester_name, "testerId": tester.get("id") if isinstance(tester, dict) else None,
+            "testerKnown": tester_known}
+
+
 class AdoClient:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
@@ -318,18 +336,6 @@ class AdoClient:
             outcome = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", raw_outcome).replace("_", " ").title()
             if outcome in {"None", "Not Executed", "Not Run"}:
                 outcome = "Not Run"
-            raw_tester = point.get("tester")
-            tester_known = "tester" in point and (
-                raw_tester is None
-                or (isinstance(raw_tester, dict) and (not raw_tester or "id" in raw_tester))
-            )
-            tester = raw_tester or {}
-            tester_name = (
-                tester.get("displayName") or tester.get("uniqueName") or tester.get("id") or ""
-                if isinstance(tester, dict) else str(tester)
-            )
-            if tester_name == "00000000-0000-0000-0000-000000000000":
-                tester_name = ""
             configuration = point.get("configuration") or {}
             configuration_id = configuration.get("id") if isinstance(configuration, dict) else None
             configuration_name = (
@@ -343,9 +349,7 @@ class AdoClient:
                 "title": reference.get("name") or "",
                 "outcome": outcome,
                 "outcomeKnown": isinstance(point.get("results"), dict) and "outcome" in point["results"],
-                "tester": tester_name,
-                "testerId": tester.get("id") if isinstance(tester, dict) else None,
-                "testerKnown": tester_known,
+                **test_point_tester(point),
                 "configurationId": configuration_id,
                 "configuration": str(configuration_name),
                 "configurationKnown": "configuration" in point,

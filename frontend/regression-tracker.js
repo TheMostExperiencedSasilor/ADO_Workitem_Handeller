@@ -5,7 +5,7 @@
   const M = window.RegressionTrackerModel;
   panel.innerHTML = `
     <h2>Result Tracker</h2>
-    <p class="mini-status">ID and Title are read-only. Edit other cells to save changes locally; nothing is published to ADO.</p>
+    <p class="mini-status">Edits to results and investigation fields are saved locally.</p>
     <form id="rtSuiteForm" class="rt-suite-form">
       <label for="rtSuiteUrl">Azure DevOps Test Plan URL</label>
       <input id="rtSuiteUrl" type="text" placeholder="https://dev.azure.com/.../_testPlans/execute?planId=...&suiteId=..." required>
@@ -381,7 +381,8 @@
       sortButton.onclick = () => { sort = M.nextSort(sort, key); resort(); };
       const heading = node('div', null, 'rt-header');
       heading.append(sortButton);
-      const filter = M.stages.includes(key) ? outcomeFilter(key, label) : textFilter(key, label);
+      const filter = key === 'tester' ? testerFilter(label)
+        : M.stages.includes(key) ? outcomeFilter(key, label) : textFilter(key, label);
       cell.append(heading, filter.element);
       headerCells.set(key, { cell, sortButton, label, filter });
     }
@@ -405,7 +406,7 @@
 
   function render() {
     renderRoundSummary();
-    const columns = M.columns.filter(([key]) => key !== 'round3' || context?.showRound3);
+    const columns = M.displayColumns.filter(([key]) => key !== 'round3' || context?.showRound3);
     renderHeaders(columns);
     const result = M.page(filtered, page, Number($('rtSize').value)); page = result.current;
     const fragment = document.createDocumentFragment();
@@ -498,6 +499,37 @@
       if (mode && mode.value !== choice) mode.value = choice;
       input.disabled = choice !== 'contains' && choice !== 'exact';
       element.classList.toggle('active', input.disabled || Boolean(text.trim()));
+    } };
+  }
+
+  function testerFilter(label) {
+    const element = node('div', null, 'rt-inline-filter');
+    const select = node('select');
+    select.id = 'rtFilter-tester';
+    select.setAttribute('aria-label', `Filter ${label}`);
+    element.append(select);
+    let sourceRows;
+    let names = new Map();
+    select.onchange = () => {
+      const testerKey = select.value;
+      if (testerKey) filters.tester = { testerKey, label: names.get(testerKey) };
+      else delete filters.tester;
+      resort();
+    };
+    return { element, update(filter) {
+      if (sourceRows !== normalized) {
+        sourceRows = normalized;
+        names = new Map(sourceRows.map(row => [row.testerKey, row.tester]));
+        if (filter && !names.has(filter.testerKey)) names.set(filter.testerKey, filter.label);
+        const counts = new Map();
+        for (const name of names.values()) counts.set(name, (counts.get(name) || 0) + 1);
+        const choices = [...names].sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]));
+        select.replaceChildren(new Option('All testers', ''), ...choices.map(([key, name]) =>
+          new Option(counts.get(name) > 1 ? `${name} (${key})` : name, key)));
+      }
+      const value = filter?.testerKey || '';
+      if (select.value !== value) select.value = value;
+      element.classList.toggle('active', Boolean(value));
     } };
   }
 
