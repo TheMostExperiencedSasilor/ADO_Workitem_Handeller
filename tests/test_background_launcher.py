@@ -36,6 +36,7 @@ def test_windows_launcher_uses_ps2exe_and_a_windowless_python_bootstrap():
     launcher = ROOT / "launcher"
     assert sorted(path.name for path in launcher.iterdir()) == [
         "ADOWorkItemLauncher.exe",
+        "Restart-Windows.cmd",
         "Start-Linux.sh",
         "Start-Unix.command",
         "Start-Windows.ps1",
@@ -118,6 +119,37 @@ def test_outdated_owned_backend_restarts_and_opens_only_matching_new_instance(la
     assert spawn.call_args.kwargs["env"]["ADO_BACKEND_INSTANCE_ID"] == "new-instance"
     assert json.loads(start_app.PID_FILE.read_text())["instanceId"] == "new-instance"
     start_app.webbrowser.open.assert_called_once_with(url)
+
+
+def test_clean_restart_refuses_to_stop_unowned_backend(launch_env, monkeypatch):
+    _, spawn = launch_env
+    monkeypatch.setattr(start_app, "read_health", lambda url: {
+        "status": "ok", "backendRevision": "current", "pid": 123, "instanceId": "unowned",
+    })
+    stop = Mock()
+    monkeypatch.setattr(start_app, "stop_background", stop)
+    clear = Mock()
+    monkeypatch.setattr(start_app, "clear_python_cache", clear)
+    with pytest.raises(RuntimeError, match="cannot verify ownership"):
+        start_app.launch_background(restart=True)
+    stop.assert_not_called()
+    clear.assert_not_called()
+    spawn.assert_not_called()
+
+
+def test_windows_restart_entry_uses_existing_exe_and_bootstrap_mode(monkeypatch):
+    import sys
+
+    command = (ROOT / "launcher" / "Restart-Windows.cmd").read_text()
+    assert 'set "ADO_LAUNCHER_RESTART=1"' in command
+    assert 'start "" "%~dp0ADOWorkItemLauncher.exe"' in command
+    monkeypatch.setenv("ADO_LAUNCHER_RESTART", "1")
+    monkeypatch.setattr(sys, "argv", [str(ROOT / "start_app.py")])
+    monkeypatch.setattr(start_app, "setup_environment", Mock())
+    launch = Mock(return_value=0)
+    monkeypatch.setattr(start_app, "launch_background", launch)
+    assert start_app.main() == 0
+    launch.assert_called_once_with(restart=True)
 
 
 def test_stop_failure_does_not_spawn_a_duplicate_backend(launch_env, monkeypatch):
@@ -230,6 +262,7 @@ def test_timeout_explains_healthy_server_identity_mismatch(launch_env, monkeypat
 @pytest.mark.skipif(__import__('os').name == 'nt', reason='POSIX wrapper emulates Windows venv parent/child behavior')
 def test_real_redirector_process_launches_backend_and_stops_actual_server(monkeypatch, tmp_path):
     """Exercise HTTP health and two real PIDs, not mocked process responses."""
+    import http.client
     import os
     import shutil
     import signal
@@ -278,8 +311,39 @@ def test_real_redirector_process_launches_backend_and_stops_actual_server(monkey
         assert runtime['pid'] == health['pid']
         assert runtime['instanceId'] == health['instanceId']
         opened.assert_called_once_with(start_app.configured_url())
-        assert start_app.stop_background(expected_instance=health['instanceId']) == 0
+        disposable = root / 'backend' / '__pycache__' / 'stale.pyc'
+        disposable.parent.mkdir(exist_ok=True)
+        disposable.write_bytes(b'stale')
+        retained = [root / '.runtime' / 'result-tracker.sqlite3', root / 'backend' / '.venv' / '__pycache__' / 'dependency.pyc']
+        for path in retained:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'keep')
+
+        assert start_app.launch_background(restart=True) == 0
         children[0].wait(timeout=5)
+        renewed = start_app.read_health(start_app.configured_url())
+        assert renewed['instanceId'] != health['instanceId']
+        assert renewed['pid'] != health['pid']
+        assert not disposable.exists()
+        assert all(path.read_bytes() == b'keep' for path in retained)
+        path = f"/restart/{renewed['instanceId']}"
+        opened.assert_called_with(start_app.configured_url() + path)
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
+        try:
+            connection.request('GET', path)
+            response = connection.getresponse()
+            assert response.status == 302
+            assert response.getheader('Location') == '/'
+            assert response.getheader('Clear-Site-Data') == '"cache"'
+            response.read()
+            connection.request('GET', f"/restart/{health['instanceId']}")
+            stale = connection.getresponse()
+            assert stale.status == 404
+            assert stale.getheader('Clear-Site-Data') is None
+        finally:
+            connection.close()
+        assert start_app.stop_background(expected_instance=renewed['instanceId']) == 0
+        children[-1].wait(timeout=5)
         assert not start_app.app_is_ready(start_app.configured_url())
         assert not start_app.PID_FILE.exists()
     finally:
