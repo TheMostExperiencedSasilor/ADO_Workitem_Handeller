@@ -10,6 +10,7 @@ A lightweight Python + HTML/CSS/JavaScript assistant for Azure DevOps work items
 - Chat through GitHub Copilot using a session-only GitHub PAT, account-provided models, conversation history, and optional ADO work-item attachments.
 - Test Results workspace with Summary, Test Planner, Result Logger, Result Tracker, and Charts.
 - Test Planner can select ADO test cases and generate Visual Studio UFT `.playlist` files directly in the web app.
+- Test Planner can assign or reassign the actual Azure DevOps Test Point tester for one or multiple selected points.
 - Result Logger preserves the existing CSV/TXT/paste ingestion, ADO synchronization, ready-to-log preview, guarded ADO Test Run publishing, and OTE workbook transfer.
 - Result Tracker consolidates explicitly associated regression runs, local outcome overrides, investigation notes, and defects, with header filters, sorting, pagination, and formatted Excel/CSV exports. It never publishes to ADO.
 - Includes a floating AI chatbox in the frontend.
@@ -158,6 +159,30 @@ ADO_PROJECT=your-project
 ## Security Rule
 
 Never put credentials in frontend source, browser storage, JSON exports, or logs. Both the ADO PAT and the Copilot PAT entered on Setup are kept in backend process memory only. Status endpoints never return them; password fields clear after successful connection. This app is intended for a local, single-user machine.
+
+## Result Logger
+
+The Test Results URL is shared between Summary, Test Planner, Result Logger, and Charts. Enter or change it on any sub-page; even sub-pages initialized later use the same URL. Use that page's load/update action to read its data. A shared header displays the Test Plan and Test Suite names after a successful read on any sub-page, and clears when the URL or ADO connection changes.
+
+CSV imports accept named Test ID/Result columns or headerless `VSTS24155,Passed,timestamp` rows. The timestamp is optional and is not published.
+
+After **Sync with ADO**, unexecuted outcomes such as `Unspecified`, `Not Executed`, and `Not Run` are shown as **Active**. Passed imports for these points are eligible to log. Completed ADO outcomes remain skipped unless **Allow duplicated logging** is enabled; non-passing imports remain **Need Analysis**. Publishing rechecks the current ADO status.
+
+## Test Planner tester assignment
+
+In **Test Results → Test Planner**, load a Test Plan URL and select one or more test-point rows. **Assign Tester** verifies the entered email against the connected Azure DevOps organization and requires successful, unambiguous identity resolution before assignment. The Confirm action updates the native Azure DevOps Test Point tester through the Test Plan/Suite/Test Point APIs; it does not change `System.AssignedTo` on the Test Case work item.
+
+Selections are keyed by Test Point ID, so the same Test Case in multiple suites or configurations remains distinct. The assignment modal reports the selected Test Case count and targeted Test Point count, shows assignment progress, and retains recently verified testers only for the current browser session. Switching organizations or reconnecting a new ADO session invalidates that cache.
+
+Assignment uses the [documented bulk Test Point PATCH](https://learn.microsoft.com/en-us/rest/api/azure/devops/testplan/test-point/update?view=azure-devops-rest-7.1) with an array of `{ "id": testPointId, "tester": { "id": adoIdentityGuid } }`. The Graph descriptor is resolved to an Azure DevOps storage-key GUID during verification; provider `originId`, email, display name and Graph descriptor are not used as the tester ID. PAT permissions are **Graph Read**, **Identity Read**, and **Test Management Read & Write**; Full Access is not required.
+
+Every assignment, including a HTTP 200 PATCH response, requires an independent fresh Test Point GET using the same pagination and tester mapping as Summary. Only actual `tester.id` values establish assignment. Summary, Planner and loaded Charts reconcile those server records collectively; missing tester information is **Unknown / unverified**, not Unassigned. Test Case ownership and execution identities are not Current Tester fallbacks.
+
+Selections of 204, 411 or 798 points start as one bulk PATCH without an arbitrary batch cap. Only an explicit HTTP 413 payload rejection splits the batch. Verification uses an ID filter when the encoded URL fits common proxy limits; larger selections use paginated suite retrieval without a separate reload. Normal assignment requires one PATCH plus one verification GET (additional GETs for pagination). Stale planner values never cause a point to be skipped. Outcomes, configuration and execution history are omitted from the write payload.
+
+The modal reports mutually exclusive Assigned / Already assigned / Failed / Unverified totals and actual elapsed time. It uses indeterminate progress while assigning and verifying, and **Retry unresolved** resubmits only unresolved targets after user action. Ambiguous writes are reconciled, not blindly repeated; rate limiting has bounded retries respecting `Retry-After` (waits over 10 seconds require a later manual retry).
+
+For live validation, record the original tester GUID and outcome for one test point in a test suite. Assign a tester and confirm the new GUID in a fresh ADO read and in Summary, Planner, and Charts. Check that the outcome and configuration are preserved, then reload the suite. Automated tests mock ADO, so they do not establish live persistence or timings.
 
 ## Regression Result Tracker
 
