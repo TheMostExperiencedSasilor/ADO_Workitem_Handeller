@@ -55,6 +55,13 @@
   color: var(--text); background: var(--panel); border: 1px solid var(--border);
   border-radius: 5px; font: inherit; font-weight: 400;
 }
+.rt-result-select {
+  width: 100%; min-width: 0; margin: 0; padding: 4px 7px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 5px;
+  font-size: inherit;
+}
+.rt-result-select option { color: var(--text); }
+.rt-execution-details { font-size: 11px; color: var(--accent); }
 .rt-inline-filter.active > :is(input, select):enabled, .rt-outcome-filter.active { border-color: var(--accent); }
 .rt-outcome-filter { display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left; }
 .rt-outcome-filter::after {

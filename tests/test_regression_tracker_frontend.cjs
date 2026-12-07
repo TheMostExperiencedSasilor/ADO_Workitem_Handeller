@@ -308,13 +308,12 @@ test('UI editing, persistence errors retain drafts, round 3 preservation and ref
   app.respond(originalRespond); await $('rtEditSave').onclick();
   assert.equal($('rtEditDialog').open, false); assert.equal(contexts.get('one').records['1:1:7'].comments, '环境,\n"quote"');
   $('rtRound3').checked = true; await $('rtRound3').onchange();
-  $('rtRows').children[0].children.find(td => td.dataset.key === 'round3').children[0].onclick();
-  $('rtOverride').value = 'Passed'; await $('rtOverrideSave').onclick();
+  const round3 = () => $('rtRows').children[0].children.find(td => td.dataset.key === 'round3').children[0];
+  round3().value = 'Passed'; await round3().onchange();
   $('rtRound3').checked = false; await $('rtRound3').onchange();
   $('rtRound3').checked = true; await $('rtRound3').onchange();
-  assert.match($('rtRows').children[0].children.find(td => td.dataset.key === 'round3').textContent, /PassedLocal override/);
-  $('rtRows').children[0].children.find(td => td.dataset.key === 'round3').children[0].onclick();
-  await $('rtOverrideClear').onclick();
+  assert.equal(round3().value, 'Passed');
+  round3().value = ''; await round3().onchange();
   assert.equal(contexts.get('one').records['1:1:7'].overrides.round3, undefined);
   await $('rtRefresh').onclick(); assert.match($('rtRows').textContent, /环境/);
   await $('rtManageCycles').onclick();
@@ -380,6 +379,37 @@ test('refresh uses the server revision and suspends a hidden Round 3 filter and 
   assert.match($('rtCount').textContent, /Showing 30 of 60/);
 });
 
+test('a cell dropdown saves only its point and stage and reverts if a save fails', async () => {
+  const app = ui(), { $, load, contexts } = app;
+  await load();
+  const cell = (row, stage) => $('rtRows').children[row].children.find(td => td.dataset.key === stage);
+  const firstRound = () => cell(0, 'round1').children[0];
+  assert.equal(firstRound().tag, 'select');
+  firstRound().value = 'Blocked'; await firstRound().onchange();
+  assert.equal($('rtExecutionDialog').open, false);
+  assert.equal(firstRound().value, 'Blocked');
+  assert.equal(cell(0, 'round2').children[0].value, '');
+  assert.equal(cell(1, 'round1').children[0].value, '');
+  assert.equal($('rtFilter-round1').textContent, 'All statuses');
+  assert.deepEqual(contexts.get('one').records['1:1:7'].overrides, { round1: 'Blocked' });
+
+  const originalRespond = app.currentRespond();
+  app.respond((path, options) => options.method === 'PUT' ? { error: 'Disk unavailable' } : originalRespond(path, options));
+  firstRound().value = 'Passed'; await firstRound().onchange();
+  assert.equal(firstRound().value, 'Blocked');
+  assert.match($('rtStatus').textContent, /Disk unavailable/);
+  app.respond(originalRespond);
+  await $('rtRefresh').onclick();
+  assert.equal(firstRound().value, 'Blocked');
+
+  cell(0, 'round1').children.find(node => node.tag === 'button').onclick();
+  assert.equal($('rtExecutionDialog').open, true);
+  $('rtExecutionClose').onclick();
+  firstRound().value = ''; await firstRound().onchange();
+  assert.equal(firstRound().children[0].textContent, 'Failed');
+  assert.equal(contexts.get('one').records['1:1:7'].overrides.round1, undefined);
+});
+
 test('editable columns have editors; script edits survive refresh, export, clearing and resetting', async () => {
   const app = ui(), { $, load, contexts, exportButtons, exports } = app;
   await load();
@@ -388,12 +418,12 @@ test('editable columns have editors; script edits survive refresh, export, clear
   for (const cell of row.children) {
     const buttons = cell.children.filter(child => child.tag === 'button');
     if (['id', 'title', 'tester'].includes(cell.dataset.key)) assert.equal(buttons.length, 0);
+    else if (M.stages.includes(cell.dataset.key)) assert.equal(cell.children[0].tag, 'select');
     else {
       assert.ok(buttons.length, `Missing editor for ${cell.dataset.key}`);
       buttons[0].onclick();
-      if (M.stages.includes(cell.dataset.key)) {
-        assert.equal($('rtExecutionDialog').open, true); $('rtExecutionClose').onclick();
-      } else { assert.equal($('rtEditDialog').open, true); $('rtEditClose').onclick(); }
+      assert.equal($('rtEditDialog').open, true);
+      $('rtEditClose').onclick();
     }
   }
   const scriptCell = () => $('rtRows').children[1].children.find(cell => cell.dataset.key === 'script');

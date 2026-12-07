@@ -65,12 +65,7 @@
     <dialog id="rtExecutionDialog" class="rt-dialog"><h3 id="rtExecutionHeading"></h3>
       <div id="rtExecutionList"></div><div id="rtExecutionDetail"></div>
       <p id="rtExecutionStatus" role="status" aria-live="polite"></p>
-      <label>Local outcome override<select id="rtOverride">
-        ${M.overrideOutcomes.map(value => `<option>${value}</option>`).join('')}</select></label>
-      <p class="mini-status">Clear an override to use the imported result.</p>
-      <div class="rt-controls"><button id="rtOverrideSave" type="button">Save override locally</button>
-        <button id="rtOverrideClear" type="button" class="secondary-button">Clear local override</button>
-        <button id="rtExecutionClose" type="button" class="secondary-button">Close</button></div>
+      <div class="rt-controls"><button id="rtExecutionClose" type="button" class="secondary-button">Close</button></div>
     </dialog>
     <dialog id="rtRunDialog" class="rt-dialog" aria-labelledby="rtRunHeading">
       <h3 id="rtRunHeading">Associate ADO Runs</h3>
@@ -96,8 +91,9 @@
   const $ = id => document.getElementById(id);
   let context = null, adoRows = [], normalized = [], filtered = [], filters = {}, sort = null, page = 1;
   let generation = 0, busy = false, saving = false, exporting = false, loaded = false;
-  let editingRow = null, execution = null, detailGeneration = 0;
+  let editingRow = null, detailGeneration = 0;
   let editingBusy = false;
+  let outcomeEditors = [];
   let suiteScope = null, cycles = [], requestedUrl = '';
   const exportButtons = [...panel.querySelectorAll('[data-format]')];
   function node(tag, text, className) {
@@ -131,8 +127,10 @@
     $('rtRound3').disabled = !context || busy || saving || urlChanged();
     $('rtEditClose').disabled = saving || editingBusy;
     $('rtExecutionClose').disabled = saving;
+    const lockOutcomes = busy || saving || urlChanged();
+    for (const editor of outcomeEditors) editor.disabled = lockOutcomes;
     for (const button of exportButtons) {
-      button.disabled = exporting || busy || !loaded || urlChanged() || !(button.dataset.subset === 'all' ? normalized.length : filtered.length);
+      button.disabled = exporting || saving || busy || !loaded || urlChanged() || !(button.dataset.subset === 'all' ? normalized.length : filtered.length);
     }
   }
   function loadMappings() {
@@ -140,7 +138,7 @@
   }
   function reset() {
     generation++; context = null; adoRows = []; normalized = []; filtered = []; loaded = false; busy = false; page = 1;
-    filters = {}; sort = null; detailGeneration++; execution = null;
+    filters = {}; sort = null; detailGeneration++;
     for (const id of ['rtEditDialog', 'rtExecutionDialog', 'rtNewDialog', 'rtRunDialog']) $(id).close();
     $('rtWarnings').hidden = true; loadMappings(); render();
   }
@@ -404,15 +402,68 @@
     }
   }
 
+  function renderOutcome(cell, row, stage, label) {
+    const override = context.records[row.key]?.overrides?.[stage] || '';
+    const select = node('select', null, 'rt-result-select ' + statusClass(row[stage]));
+    select.id = `rtOutcome-${row.key}-${stage}`;
+    const point = row.testPointId ? `, point ${row.testPointId}` : '';
+    const identity = `${label} for test case ${row.id}${point}`;
+    select.setAttribute('aria-label', identity);
+    const source = node('small', row.sources[stage], 'rt-point');
+    source.id = `${select.id}-source`;
+    select.setAttribute('aria-describedby', source.id);
+    select.add(new Option(override ? 'Use ADO result' : row[stage], ''));
+    const choices = override && !M.overrideOutcomes.includes(override)
+      ? [...M.overrideOutcomes, override] : M.overrideOutcomes;
+    for (const value of choices) {
+      select.add(new Option(!override && value === row[stage] ? `${value} (local)` : value, value));
+    }
+    select.value = override;
+    select.onchange = async () => {
+      const value = select.value;
+      if (value === override) return;
+      if (saving || busy || urlChanged() || !context || (value && !M.overrideOutcomes.includes(value))) {
+        select.value = override;
+        return;
+      }
+      const token = generation;
+      const hadFocus = document.activeElement === select;
+      const overrides = { ...(context.records[row.key]?.overrides || {}) };
+      if (value) overrides[stage] = value;
+      else delete overrides[stage];
+      try {
+        await saveRecord(row.key, { overrides });
+        message('rtStatus', value ? `${identity} saved as ${value}.` : `Local override cleared for ${identity}.`);
+      } catch (error) {
+        select.value = override;
+        if (token === generation) message('rtStatus', error.message, true);
+      } finally {
+        if (token === generation && hadFocus && document.activeElement === document.body) {
+          $(select.id)?.focus({ preventScroll: true });
+        }
+      }
+    };
+    outcomeEditors.push(select);
+    cell.append(select, source);
+    if (row.executions[stage]?.length) {
+      const details = node('button', 'Details', 'rt-cell rt-execution-details');
+      details.type = 'button';
+      details.setAttribute('aria-label', `Execution details for ${identity}`);
+      details.onclick = () => openExecution(row, stage);
+      cell.append(details);
+    }
+  }
+
   function render() {
     renderRoundSummary();
     const columns = M.displayColumns.filter(([key]) => key !== 'round3' || context?.showRound3);
     renderHeaders(columns);
     const result = M.page(filtered, page, Number($('rtSize').value)); page = result.current;
     const fragment = document.createDocumentFragment();
+    outcomeEditors = [];
     for (const row of result.rows) {
       const tr = node('tr'); tr.dataset.key = row.key;
-      for (const [key] of columns) {
+      for (const [key, label] of columns) {
         const td = node('td'); td.dataset.key = key;
         if (key === 'id') td.append(link(row.id));
         else if (key === 'title') {
@@ -420,9 +471,7 @@
           td.append(node('small', `${row.configuration} | Point ${row.testPointId || 'not recorded'}`, 'rt-point'));
           td.title = row.title + '\n' + row.configuration + ' | Point ' + row.testPointId;
         } else if (M.stages.includes(key)) {
-          const button = node('button', row[key], 'rt-cell ' + statusClass(row[key])); button.type = 'button';
-          button.title = row.sources[key]; button.onclick = () => openExecution(row, key);
-          td.append(button, node('small', row.sources[key], 'rt-point'));
+          renderOutcome(td, row, key, label);
         } else if (key === 'script' || key === 'comments' || key === 'solution') {
           const button = node('button', row[key] || 'Edit', 'rt-cell rt-text'); button.type = 'button';
           button.title = row[key] || `Edit ${key}`; button.onclick = () => openEdit(row); td.append(button);
@@ -652,14 +701,10 @@
   function openExecution(row, stage) {
     if (urlChanged()) { message('rtStatus', 'Load the changed Test Plan URL before editing execution information.', true); return; }
     if (saving) { message('rtStatus', 'Wait for the current tracker save to finish.', true); return; }
-    execution = { row, stage }; detailGeneration++;
+    detailGeneration++;
     $('rtExecutionHeading').textContent = `${M.columns.find(([key]) => key === stage)[1]} - ${row.id} | ${row.configuration}`;
     $('rtExecutionList').replaceChildren(); $('rtExecutionDetail').replaceChildren();
     message('rtExecutionStatus', row.sources[stage]);
-    const savedOverride = context.records[row.key]?.overrides?.[stage] || '';
-    $('rtOverride').value = M.overrideOutcomes.includes(savedOverride) ? savedOverride : '';
-    $('rtOverrideSave').disabled = !$('rtOverride').value;
-    $('rtOverrideClear').disabled = !savedOverride;
     const candidates = row.executions[stage] || [];
     for (const candidate of candidates) {
       const item = node('div', null, 'rt-candidate');
@@ -701,37 +746,8 @@
     } catch (error) { if (token === detailGeneration && contextToken === generation) message('rtExecutionStatus', error.message, true); }
   }
   $('rtExecutionClose').onclick = () => { detailGeneration++; $('rtExecutionDialog').close(); };
-  $('rtOverride').onchange = () => {
-    $('rtOverrideSave').disabled = !M.overrideOutcomes.includes($('rtOverride').value);
-  };
-  async function saveOverride(clear) {
-    $('rtOverrideSave').disabled = true;
-    $('rtOverrideClear').disabled = true;
-    try {
-      const { row, stage } = execution;
-      const overrides = { ...(context.records[row.key]?.overrides || {}) };
-      if (clear) delete overrides[stage];
-      else {
-        const value = $('rtOverride').value;
-        if (!M.overrideOutcomes.includes(value)) {
-          message('rtExecutionStatus', 'Choose an outcome before saving.', true);
-          return;
-        }
-        overrides[stage] = value;
-      }
-      await saveRecord(row.key, { overrides });
-      $('rtExecutionDialog').close();
-      message('rtStatus', clear ? 'Local outcome cleared; the imported result is shown.' : 'Local outcome saved. ADO was not modified.');
-    } catch (error) { message('rtExecutionStatus', error.message, true); }
-    finally {
-      $('rtOverrideSave').disabled = !M.overrideOutcomes.includes($('rtOverride').value);
-      $('rtOverrideClear').disabled = !context.records[execution.row.key]?.overrides?.[execution.stage];
-    }
-  }
-  $('rtOverrideSave').onclick = () => saveOverride(false);
-  $('rtOverrideClear').onclick = () => saveOverride(true);
   for (const button of exportButtons) button.onclick = async () => {
-    if (exporting || !loaded) return;
+    if (exporting || saving || !loaded) return;
     exporting = true; controls(); message('rtStatus', 'Preparing tracker export...');
     const token = generation, selected = button.dataset.subset === 'all' ? M.process(normalized, {}, null) : filtered;
     try {
