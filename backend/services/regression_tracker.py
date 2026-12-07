@@ -10,6 +10,7 @@ from urllib.parse import unquote
 
 import requests
 
+from services.ado_client import test_point_tester
 from services.test_assignment_workbook import AUTOMATION_SCRIPT_ALIASES, _field_value, _normalize
 from services.test_case_browser import positive_id, display_value
 
@@ -164,7 +165,8 @@ class TrackerReader:
                 continue
             unique_points[point_id] = identity
             by_case[case_id].append({"testPointId": point_id, "configurationId": config_id,
-                                   "configuration": str(configuration.get("name") or config_id or "Not recorded")})
+                                   "configuration": str(configuration.get("name") or config_id or "Not recorded"),
+                                   **test_point_tester(point)})
         rows, warnings = [], []
         for case_id in ids:
             item = items.get(case_id)

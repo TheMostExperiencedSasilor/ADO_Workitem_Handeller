@@ -9,6 +9,9 @@ function dataset(count = 60) {
   return Array.from({ length: count }, (_, index) => ({
     key: `${index + 1}:1:7`, id: index + 1, title: index % 2 ? 'Beta Case' : 'ALPHA case',
     script: index % 2 ? 'VSTS_B' : '', configuration: 'Config', testPointId: 1, configurationId: 7,
+    tester: index < 4 ? 'QA Tester' : '',
+    testerId: index < 4 ? (index % 2 ? 'tester-a' : 'tester-b') : null,
+    testerKnown: index < 5,
     executions: { round1: [{ runId: 10, resultId: index + 100, outcome: index % 2 ? 'Passed' : 'Failed' }] },
   }));
 }
@@ -144,6 +147,8 @@ function ui() {
     addEventListener(key, handler) { this.listeners[key] = handler; }
     showModal() { this.open = true; }
     close() { this.open = false; }
+    hidePopover() { this.open = false; }
+    getBoundingClientRect() { return { left: 400, top: 100, bottom: 130 }; }
     remove() {}
     click() {}
     focus() {}
@@ -199,7 +204,7 @@ function ui() {
     return old;
   };
   const sandbox = vm.createContext({
-    window: { RegressionTrackerModel: M, confirm: () => true, addEventListener() {} },
+    window: { innerWidth: 1280, innerHeight: 900, RegressionTrackerModel: M, confirm: () => true, addEventListener() {} },
     document: { getElementById: $, createElement: tag => new Element(tag),
       createElementNS: (_, tag) => new Element(tag), createDocumentFragment: () => new Element('#fragment'),
       createTextNode: text => new Element('#text', text), body: new Element('body') },
@@ -229,28 +234,65 @@ test('UI independent filtering/sorting, active indicators, pagination and all/fi
   await load();
   assert.equal($('rtRows').children.length, 20);
   const before = calls.length;
-  header('id')[1].onclick();
-  $('rtFilterMode').value = 'exact'; $('rtFilterText').value = '12'; $('rtFilterApply').onclick();
+  const id = $('rtFilter-id');
+  $('rtFilterMode-id').value = 'exact'; $('rtFilterMode-id').onchange();
+  assert.match($('rtCount').textContent, /Showing 60 of 60/);
+  id.value = '12'; id.oninput();
+  assert.equal($('rtFilter-id'), id);
   assert.equal($('rtRows').children.length, 1);
-  assert.equal(header('id')[1].classes.has('active'), true);
-  $('rtClear').onclick(); assert.equal(header('id')[1].classes.has('active'), false);
+  assert.equal($('rtFilterMode-id').value, 'exact');
+  $('rtClear').onclick(); assert.equal(id.value, '');
+  assert.equal($('rtFilterMode-id').value, 'contains');
   header('id')[0].onclick(); header('id')[0].onclick();
   $('rtNext').onclick(); assert.equal($('rtPageInfo').textContent, 'Page 2 of 3');
   $('rtPage').value = '999'; $('rtGo').onclick(); assert.match($('rtPageError').textContent, /whole page/);
   $('rtSize').value = '50'; $('rtSize').onchange(); assert.equal($('rtRows').children.length, 50);
-  header('round1')[1].onclick();
-  $('rtFilterFields').querySelectorAll('[data-outcome]').forEach(input => { input.checked = false; });
-  $('rtFilterApply').onclick(); assert.match($('rtRows').textContent, /No test cases match/);
+  $('rtFilter-round1').onclick();
+  $('rtFilterOptions-round1').querySelectorAll('[data-outcome]').forEach(input => { input.checked = false; });
+  $('rtFilterApply-round1').onclick(); assert.match($('rtRows').textContent, /No test cases match/);
   $('rtClear').onclick();
-  header('round1')[1].onclick();
-  $('rtFilterFields').querySelectorAll('[data-outcome]').forEach(input => { input.checked = input.value === 'Passed'; });
-  $('rtFilterApply').onclick();
+  $('rtFilter-round1').onclick();
+  $('rtFilterOptions-round1').querySelectorAll('[data-outcome]').forEach(input => { input.checked = input.value === 'Passed'; });
+  $('rtFilterApply-round1').onclick();
+  assert.equal($('rtFilter-round1').textContent, 'Passed');
+  assert.equal($('rtFilter-round1').classes.has('active'), true);
+  $('rtFilter-title').value = 'be';
+  $('rtFilter-title').oninput();
+  $('rtFilter-title').value = 'beta';
+  $('rtFilter-title').oninput();
+  assert.match($('rtCount').textContent, /Showing 30 of 60/);
   assert.equal(calls.length, before);
   await exportButtons.find(button => button.dataset.format === 'xlsx' && button.dataset.subset === 'all').onclick();
   await exportButtons.find(button => button.dataset.format === 'csv' && button.dataset.subset === 'filtered').onclick();
   assert.equal(exports[0].rows.length, 60); assert.equal(exports[0].rows[0].id, 1);
   assert.equal(exports[1].rows.length, 30); assert.equal(exports[1].rows[0].id, 60);
   assert.equal(calls.slice(before).filter(([path]) => path !== '/export').length, 0);
+});
+
+test('Assigned Tester uses current point identities and combines with a status filter', async () => {
+  const { $, calls, exports, load, exportButtons } = ui();
+  await load();
+  const requestCount = calls.length;
+  const testers = $('rtFilter-tester');
+  assert.equal(testers.children[0].textContent, 'All testers');
+  assert.deepEqual(testers.children.slice(1).map(option => option.textContent),
+    ['QA Tester (tester-a)', 'QA Tester (tester-b)', 'Unassigned', 'Unknown / unverified']);
+  testers.value = 'tester-a';
+  testers.onchange();
+  assert.match($('rtCount').textContent, /Showing 2 of 60/);
+  $('rtFilter-round1').onclick();
+  $('rtFilterOptions-round1').querySelectorAll('[data-outcome]').forEach(input => {
+    input.checked = input.value === 'Passed';
+  });
+  $('rtFilterApply-round1').onclick();
+  assert.match($('rtCount').textContent, /Showing 2 of 60/);
+  assert.equal(calls.length, requestCount);
+  await exportButtons.find(button => button.dataset.format === 'xlsx' && button.dataset.subset === 'filtered').onclick();
+  assert.deepEqual(Array.from(exports[0].rows, row => row.id), [2, 4]);
+  assert.equal('tester' in exports[0].rows[0], false);
+  $('rtClear').onclick();
+  assert.equal(testers.value, '');
+  assert.match($('rtCount').textContent, /Showing 60 of 60/);
 });
 
 test('UI editing, persistence errors retain drafts, round 3 preservation and refresh preserve local information', async () => {
@@ -323,11 +365,11 @@ test('refresh uses the server revision and suspends a hidden Round 3 filter and 
   await $('rtRefresh').onclick();
   assert.equal($('rtRound3').checked, true);
   header('round3')[0].onclick();
-  header('round3')[1].onclick();
-  $('rtFilterFields').querySelectorAll('[data-outcome]').forEach(input => {
+  $('rtFilter-round3').onclick();
+  $('rtFilterOptions-round3').querySelectorAll('[data-outcome]').forEach(input => {
     input.checked = input.value === 'Passed';
   });
-  $('rtFilterApply').onclick();
+  $('rtFilterApply-round3').onclick();
   assert.match($('rtCount').textContent, /Showing 30 of 60/);
   $('rtRound3').checked = false;
   await $('rtRound3').onchange();
@@ -338,14 +380,14 @@ test('refresh uses the server revision and suspends a hidden Round 3 filter and 
   assert.match($('rtCount').textContent, /Showing 30 of 60/);
 });
 
-test('every non-ID/Title column has an editor; script edits survive refresh, export, clearing and resetting', async () => {
+test('editable columns have editors; script edits survive refresh, export, clearing and resetting', async () => {
   const app = ui(), { $, load, contexts, exportButtons, exports } = app;
   await load();
   $('rtRound3').checked = true; await $('rtRound3').onchange();
   const row = $('rtRows').children[1];
   for (const cell of row.children) {
     const buttons = cell.children.filter(child => child.tag === 'button');
-    if (['id', 'title'].includes(cell.dataset.key)) assert.equal(buttons.length, 0);
+    if (['id', 'title', 'tester'].includes(cell.dataset.key)) assert.equal(buttons.length, 0);
     else {
       assert.ok(buttons.length, `Missing editor for ${cell.dataset.key}`);
       buttons[0].onclick();

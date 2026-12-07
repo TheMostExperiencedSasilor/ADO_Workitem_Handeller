@@ -12,10 +12,18 @@
     ['single', 'Single Run'], ['manual', 'Manual Run'], ['comments', 'Comments'],
     ['solution', 'Solution'], ['defects', 'Defect'],
   ];
+  const displayColumns = [...columns.slice(0, 3), ['tester', 'Assigned Tester'], ...columns.slice(3)];
+  const emptyIdentity = '00000000-0000-0000-0000-000000000000';
+
   function normalize(rows, context) {
     return rows.map(row => {
       const saved = context.records[row.key] || {};
-      const result = { ...row, script: saved.scriptOverride ?? row.script, importedScript: row.script,
+      const testerId = String(row.testerId || '').toLowerCase();
+      const testerKey = !row.testerKnown ? 'unknown'
+        : !testerId || testerId === emptyIdentity ? 'unassigned' : testerId;
+      const tester = testerKey === 'unknown' ? 'Unknown / unverified'
+        : testerKey === 'unassigned' ? 'Unassigned' : row.tester || testerId;
+      const result = { ...row, tester, testerKey, script: saved.scriptOverride ?? row.script, importedScript: row.script,
         comments: saved.comments || '', solution: saved.solution || '', defects: saved.defects || [],
         sources: { script: saved.scriptOverride == null ? 'ADO' : 'Local override' }, selected: {} };
       for (const stage of stages) {
@@ -39,12 +47,15 @@
   function matches(row, filters) {
     return Object.entries(filters).every(([key, filter]) => {
       const value = key === 'defects' ? row.defects.join(', ') : String(row[key] ?? '');
+      if (key === 'tester') return row.testerKey === filter.testerKey;
       if (filter.values) return filter.values.includes(value);
       if (filter.mode === 'empty' || filter.mode === 'unlinked') return !value.trim();
       if (filter.mode === 'notEmpty' || filter.mode === 'linked') return Boolean(value.trim());
-      if (key === 'id' && filter.mode === 'exact') return String(row.id) === filter.text.trim();
-      if (key === 'defects') return row.defects.some(id => String(id) === (filter.text || '').trim());
-      return value.toLocaleLowerCase().includes((filter.text || '').toLocaleLowerCase());
+      const text = (filter.text || '').trim();
+      if (!text) return true;
+      if (key === 'id' && filter.mode === 'exact') return String(row.id) === text;
+      if (key === 'defects') return row.defects.some(id => String(id) === text);
+      return value.toLocaleLowerCase().includes(text.toLocaleLowerCase());
     });
   }
   const textCompare = (a, b) => String(a).toLocaleLowerCase().localeCompare(String(b).toLocaleLowerCase());
@@ -101,7 +112,7 @@
     }
     return [...new Set(tokens.map(Number))];
   }
-  const api = { stages, roundStages, overrideOutcomes, roundOutcomes, outcomes, columns, normalize,
+  const api = { stages, roundStages, overrideOutcomes, roundOutcomes, outcomes, columns, displayColumns, normalize,
     matches, process, page, roundOutcomeCounts, nextSort, parseDefects };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RegressionTrackerModel = api;
