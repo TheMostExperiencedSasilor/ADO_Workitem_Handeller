@@ -189,7 +189,10 @@
     const syncDropdownOptions = () => {
       const productAreas = [...new Set([...rowCatalog.values()].map((row) => row.productArea).filter(Boolean))]
         .sort((a, b) => a.localeCompare(b));
-      const testers = [...new Set([...rowCatalog.values()].map((row) => row.tester || 'Unassigned'))]
+      const suite = window.TestSuiteState?.get(window.TestPlannerSuiteContext?.());
+      const testers = [...new Set(suite
+        ? suite.testPoints.map(window.TestSuiteState.testerLabel)
+        : [...rowCatalog.values()].map((row) => row.tester || 'Unassigned'))]
         .sort((a, b) => a.localeCompare(b));
       populateSelect(productSelect, 'All product areas', productAreas, productInput.value);
       populateSelect(testerSelect, 'All testers', testers, testerInput.value);

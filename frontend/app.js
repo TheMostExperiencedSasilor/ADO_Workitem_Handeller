@@ -53,6 +53,9 @@ function setAdoConnection(text, state = '') {
   adoConnectionBadge.classList.remove('ok', 'error', 'connecting');
   adoConnectionProgress.hidden = state !== 'connecting';
   if (state) adoConnectionBadge.classList.add(state);
+  if (typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('ado-connection-changed', { detail: { connected: state === 'ok' } }));
+  }
 }
 
 function activateWorkTab(tabName) {
@@ -170,6 +173,46 @@ checkSetup();
 
 // Test Plan / Suite data is rendered within the Test Results tab.
 let testSuitePoints = [];
+let summaryContext = null;
+window.TestSuiteState = (() => {
+  const suites = new Map();
+  const listeners = new Map();
+  const key = (data) => `${data.sessionGeneration}:${data.planId}:${data.suiteId}`;
+  const testerLabel = (point) => point.testerKnown === false ? 'Unknown / unverified' : (point.tester || 'Unassigned');
+  return {
+    testerLabel,
+    subscribe(view, listener) { listeners.set(view, listener); },
+    clear() { suites.clear(); },
+    get(context) { return context ? suites.get(key(context)) : null; },
+    publish(view, data, patch = false) {
+      window.TestSuiteStateGeneration = data.sessionGeneration;
+      let suite = data;
+      if (patch) {
+        const existing = suites.get(key(data));
+        if (!existing) return;
+        const updates = new Map(data.testPoints.map((point) => [String(point.testPointId), point]));
+        suite = { ...existing, testPoints: existing.testPoints.map((point) => {
+          const update = updates.get(String(point.testPointId));
+          return update ? { ...point,
+            tester: update.testerKnown === false ? point.tester : update.tester,
+            testerId: update.testerKnown === false ? point.testerId : update.testerId,
+            testerKnown: update.testerKnown,
+            outcome: update.outcomeKnown === false ? point.outcome : update.outcome,
+            configurationId: update.configurationKnown === false ? point.configurationId : update.configurationId,
+            configuration: update.configurationKnown === false ? point.configuration : update.configuration } : point;
+        }) };
+        const passed = suite.testPoints.filter((point) => point.outcome === 'Passed').length;
+        const failed = suite.testPoints.filter((point) => point.outcome === 'Failed').length;
+        suite.summary = { total: suite.testPoints.length, passed, failed,
+          other: suite.testPoints.length - passed - failed };
+      }
+      suites.set(key(data), suite);
+      for (const [name, listener] of listeners) {
+        if (name !== view) listener(suite);
+      }
+    },
+  };
+})();
 let visibleTestPoints = [];
 const testRowHeights = new Map();
 const testColumnWidths = [150, 600, 150, 220, 100];
@@ -196,7 +239,7 @@ function testPointsMarkdown(points, failedOnly = false) {
   ].join('\n');
 }
 
-function renderTestSuite(data) {
+function renderTestSuite(data, preserveFilters = false) {
   const summary = document.querySelector('#testSuiteSummary');
   summary.replaceChildren();
   for (const [label, value] of [
@@ -208,6 +251,7 @@ function renderTestSuite(data) {
     summary.appendChild(item);
   }
   const resultFilter = document.querySelector('#testFilterResult');
+  const previousResult = resultFilter.value;
   resultFilter.replaceChildren();
   for (const result of ['', ...new Set(data.testPoints.map((point) => point.outcome))]) {
     const option = document.createElement('option');
@@ -215,14 +259,17 @@ function renderTestSuite(data) {
     option.textContent = result || 'All results';
     resultFilter.appendChild(option);
   }
-  clearTestFilters();
+  if (preserveFilters) {
+    resultFilter.value = previousResult;
+    renderFilteredTests();
+  } else clearTestFilters();
   testSuiteResults.hidden = false;
 }
 
 function filterTestPoints(points, filters) {
   const includes = (value, query) => String(value ?? '').toLowerCase().includes(query.trim().toLowerCase());
   return points.filter((point) => includes(point.testCaseId, filters.id)
-    && includes(point.title, filters.title) && includes(point.tester || 'Unassigned', filters.tester)
+    && includes(point.title, filters.title) && includes(window.TestSuiteState.testerLabel(point), filters.tester)
     && (!filters.result || point.outcome === filters.result));
 }
 
@@ -251,7 +298,7 @@ function renderFilteredTests() {
         badge.textContent = point.outcome;
         cell.appendChild(badge);
       } else {
-        cell.textContent = key === 'tester' ? point.tester || 'Unassigned' : point[key] ?? '';
+        cell.textContent = key === 'tester' ? window.TestSuiteState.testerLabel(point) : point[key] ?? '';
       }
       row.appendChild(cell);
     }
@@ -274,17 +321,22 @@ document.querySelector('#testSuiteForm').addEventListener('submit', async (event
   copyFailedTestsButton.disabled = true;
   testSuiteResults.hidden = true;
   testSuitePoints = [];
+  summaryContext = null;
   visibleTestPoints = [];
   testRowHeights.clear();
   setTestSuiteStatus('Loading test suite…');
+  const url = document.querySelector('#testPlanUrl').value.trim();
   try {
     const data = await api('/api/test-plans/read-suite', {
       method: 'POST',
-      body: JSON.stringify({ url: document.querySelector('#testPlanUrl').value.trim() }),
+      body: JSON.stringify({ url }),
     });
     if (!Array.isArray(data.testPoints) || !data.summary) throw new Error('Invalid response from the backend.');
     testSuitePoints = data.testPoints;
+    summaryContext = data;
     renderTestSuite(data);
+    window.TestResultsContext?.update(data, url);
+    window.TestSuiteState.publish('summary', data);
     copyTestSuiteButton.disabled = testSuitePoints.length === 0;
     copyFailedTestsButton.disabled = !testSuitePoints.some((point) => point.outcome === 'Failed');
     setTestSuiteStatus(data.message || 'Test suite loaded.');
@@ -293,6 +345,19 @@ document.querySelector('#testSuiteForm').addEventListener('submit', async (event
   } finally {
     loadTestSuiteButton.disabled = false;
   }
+});
+
+window.TestSuiteState.subscribe('summary', (suite) => {
+  if (!summaryContext || suite.planId !== summaryContext.planId
+      || suite.suiteId !== summaryContext.suiteId
+      || suite.sessionGeneration !== summaryContext.sessionGeneration) return;
+  const fresh = new Map(suite.testPoints.map((point) => [String(point.testPointId), point]));
+  for (const point of testSuitePoints) {
+    const update = fresh.get(String(point.testPointId));
+    if (update) Object.assign(point, update);
+  }
+  summaryContext = suite;
+  renderTestSuite({ ...suite, testPoints: testSuitePoints }, true);
 });
 
 async function copyTestSuite(failedOnly) {

@@ -43,6 +43,10 @@
   display: none !important;
 }
 
+.test-plan-panel:has(#regressionTrackerTab[aria-selected="true"]) #testResultsContext {
+  display: none;
+}
+
 @media (max-width: 900px) {
   .main-tabs {
     margin: 0 18px 16px;

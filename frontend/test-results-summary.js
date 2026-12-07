@@ -128,6 +128,19 @@
   const readTesterRows = () => {
     const testers = new Map();
     let unassigned = 0;
+    const values = readSummaryValues();
+    const suite = window.TestSuiteState?.get({
+      planId: Number(values['Test Plan']), suiteId: Number(values.Suite),
+      sessionGeneration: window.TestSuiteStateGeneration,
+    });
+    if (suite) {
+      for (const point of suite.testPoints) {
+        const tester = window.TestSuiteState.testerLabel(point);
+        testers.set(tester, (testers.get(tester) || 0) + 1);
+        if (tester === 'Unassigned') unassigned += 1;
+      }
+      return { testers, unassigned };
+    }
     for (const row of rowsBody.querySelectorAll('tr')) {
       const tester = String(row.children[3]?.textContent || '').trim() || 'Unassigned';
       testers.set(tester, (testers.get(tester) || 0) + 1);

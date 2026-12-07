@@ -7,6 +7,7 @@
   const outcomeHost = document.querySelector('#outcomeChart');
   const testerHost = document.querySelector('#testerChart');
   const totalLabel = document.querySelector('#outcomeChartTotal');
+  let chartContext = null;
   if (!form || !urlInput || !loadButton || !status || !content || !outcomeHost || !testerHost) return;
 
   const outcomeOrder = ['Passed', 'Failed', 'Timeout', 'Blocked', 'Not Run', 'Other'];
@@ -69,7 +70,8 @@
   function groupByTester(points) {
     const testers = new Map();
     for (const point of points) {
-      const name = String(point.tester || '').trim() || 'Unassigned';
+      const name = window.TestSuiteState?.testerLabel(point)
+        || (point.tester || 'Unassigned');
       if (!testers.has(name)) testers.set(name, Object.fromEntries(outcomeOrder.map((outcome) => [outcome, 0])));
       testers.get(name)[normalizeOutcome(point.outcome)] += 1;
     }
@@ -157,12 +159,22 @@
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || 'Unable to load chart data.');
+      chartContext = data;
+      window.TestResultsContext?.update(data, url);
       renderCharts(data);
+      window.TestSuiteState?.publish('charts', data);
       setStatus('Charts loaded for Test Plan ' + data.planId + ', Suite ' + data.suiteId + '.');
     } catch (error) {
       setStatus(error.message || 'Unable to load chart data.', true);
     } finally {
       loadButton.disabled = false;
     }
+  });
+  window.TestSuiteState?.subscribe('charts', (suite) => {
+    if (!chartContext || chartContext.planId !== suite.planId
+        || chartContext.suiteId !== suite.suiteId
+        || chartContext.sessionGeneration !== suite.sessionGeneration) return;
+    chartContext = suite;
+    renderCharts(suite);
   });
 })();

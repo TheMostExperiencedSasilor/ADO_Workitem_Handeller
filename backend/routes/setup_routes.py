@@ -8,6 +8,7 @@ from flask import Blueprint, jsonify, request
 from config import AppConfig
 from services.ado_session import (
     ado_session_connected,
+    ado_session_generation,
     clear_ado_session,
     connect_ado_session,
 )
@@ -35,6 +36,7 @@ def setup_status():
             "adoProjectConfigured": bool(config.ado_project),
             "adoPatConfigured": connected,
             "adoConnected": connected,
+            "sessionGeneration": ado_session_generation(),
         }
     )
 
