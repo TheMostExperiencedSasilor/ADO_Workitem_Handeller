@@ -42,9 +42,11 @@
       if (filter.values) return filter.values.includes(value);
       if (filter.mode === 'empty' || filter.mode === 'unlinked') return !value.trim();
       if (filter.mode === 'notEmpty' || filter.mode === 'linked') return Boolean(value.trim());
-      if (key === 'id' && filter.mode === 'exact') return String(row.id) === filter.text.trim();
-      if (key === 'defects') return row.defects.some(id => String(id) === (filter.text || '').trim());
-      return value.toLocaleLowerCase().includes((filter.text || '').toLocaleLowerCase());
+      const text = (filter.text || '').trim();
+      if (!text) return true;
+      if (key === 'id' && filter.mode === 'exact') return String(row.id) === text;
+      if (key === 'defects') return row.defects.some(id => String(id) === text);
+      return value.toLocaleLowerCase().includes(text.toLocaleLowerCase());
     });
   }
   const textCompare = (a, b) => String(a).toLocaleLowerCase().localeCompare(String(b).toLocaleLowerCase());

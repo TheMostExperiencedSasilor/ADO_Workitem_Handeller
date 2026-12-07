@@ -144,6 +144,8 @@ function ui() {
     addEventListener(key, handler) { this.listeners[key] = handler; }
     showModal() { this.open = true; }
     close() { this.open = false; }
+    hidePopover() { this.open = false; }
+    getBoundingClientRect() { return { left: 400, top: 100, bottom: 130 }; }
     remove() {}
     click() {}
     focus() {}
@@ -199,7 +201,7 @@ function ui() {
     return old;
   };
   const sandbox = vm.createContext({
-    window: { RegressionTrackerModel: M, confirm: () => true, addEventListener() {} },
+    window: { innerWidth: 1280, innerHeight: 900, RegressionTrackerModel: M, confirm: () => true, addEventListener() {} },
     document: { getElementById: $, createElement: tag => new Element(tag),
       createElementNS: (_, tag) => new Element(tag), createDocumentFragment: () => new Element('#fragment'),
       createTextNode: text => new Element('#text', text), body: new Element('body') },
@@ -229,22 +231,33 @@ test('UI independent filtering/sorting, active indicators, pagination and all/fi
   await load();
   assert.equal($('rtRows').children.length, 20);
   const before = calls.length;
-  header('id')[1].onclick();
-  $('rtFilterMode').value = 'exact'; $('rtFilterText').value = '12'; $('rtFilterApply').onclick();
+  const id = $('rtFilter-id');
+  $('rtFilterMode-id').value = 'exact'; $('rtFilterMode-id').onchange();
+  assert.match($('rtCount').textContent, /Showing 60 of 60/);
+  id.value = '12'; id.oninput();
+  assert.equal($('rtFilter-id'), id);
   assert.equal($('rtRows').children.length, 1);
-  assert.equal(header('id')[1].classes.has('active'), true);
-  $('rtClear').onclick(); assert.equal(header('id')[1].classes.has('active'), false);
+  assert.equal($('rtFilterMode-id').value, 'exact');
+  $('rtClear').onclick(); assert.equal(id.value, '');
+  assert.equal($('rtFilterMode-id').value, 'contains');
   header('id')[0].onclick(); header('id')[0].onclick();
   $('rtNext').onclick(); assert.equal($('rtPageInfo').textContent, 'Page 2 of 3');
   $('rtPage').value = '999'; $('rtGo').onclick(); assert.match($('rtPageError').textContent, /whole page/);
   $('rtSize').value = '50'; $('rtSize').onchange(); assert.equal($('rtRows').children.length, 50);
-  header('round1')[1].onclick();
-  $('rtFilterFields').querySelectorAll('[data-outcome]').forEach(input => { input.checked = false; });
-  $('rtFilterApply').onclick(); assert.match($('rtRows').textContent, /No test cases match/);
+  $('rtFilter-round1').onclick();
+  $('rtFilterOptions-round1').querySelectorAll('[data-outcome]').forEach(input => { input.checked = false; });
+  $('rtFilterApply-round1').onclick(); assert.match($('rtRows').textContent, /No test cases match/);
   $('rtClear').onclick();
-  header('round1')[1].onclick();
-  $('rtFilterFields').querySelectorAll('[data-outcome]').forEach(input => { input.checked = input.value === 'Passed'; });
-  $('rtFilterApply').onclick();
+  $('rtFilter-round1').onclick();
+  $('rtFilterOptions-round1').querySelectorAll('[data-outcome]').forEach(input => { input.checked = input.value === 'Passed'; });
+  $('rtFilterApply-round1').onclick();
+  assert.equal($('rtFilter-round1').textContent, 'Passed');
+  assert.equal($('rtFilter-round1').classes.has('active'), true);
+  $('rtFilter-title').value = 'be';
+  $('rtFilter-title').oninput();
+  $('rtFilter-title').value = 'beta';
+  $('rtFilter-title').oninput();
+  assert.match($('rtCount').textContent, /Showing 30 of 60/);
   assert.equal(calls.length, before);
   await exportButtons.find(button => button.dataset.format === 'xlsx' && button.dataset.subset === 'all').onclick();
   await exportButtons.find(button => button.dataset.format === 'csv' && button.dataset.subset === 'filtered').onclick();
@@ -323,11 +336,11 @@ test('refresh uses the server revision and suspends a hidden Round 3 filter and 
   await $('rtRefresh').onclick();
   assert.equal($('rtRound3').checked, true);
   header('round3')[0].onclick();
-  header('round3')[1].onclick();
-  $('rtFilterFields').querySelectorAll('[data-outcome]').forEach(input => {
+  $('rtFilter-round3').onclick();
+  $('rtFilterOptions-round3').querySelectorAll('[data-outcome]').forEach(input => {
     input.checked = input.value === 'Passed';
   });
-  $('rtFilterApply').onclick();
+  $('rtFilterApply-round3').onclick();
   assert.match($('rtCount').textContent, /Showing 30 of 60/);
   $('rtRound3').checked = false;
   await $('rtRound3').onchange();

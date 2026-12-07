@@ -57,13 +57,6 @@
       <label>Jump to page<input id="rtPage" type="number" min="1" step="1"></label>
       <button id="rtGo" type="button" class="secondary-button">Go</button><span id="rtPageError" role="alert"></span>
     </div>
-    <dialog id="rtFilterDialog" class="rt-dialog"><h3 id="rtFilterHeading"></h3>
-      <div id="rtFilterFields"></div><div class="rt-controls">
-        <button id="rtFilterApply" type="button">Apply</button>
-        <button id="rtFilterClear" type="button" class="secondary-button">Clear</button>
-        <button id="rtFilterClose" type="button" class="secondary-button">Cancel</button>
-      </div>
-    </dialog>
     <dialog id="rtEditDialog" class="rt-dialog"><h3 id="rtEditHeading"></h3>
       <div id="rtEditFields"></div><p id="rtEditStatus" role="status" aria-live="polite"></p>
       <div class="rt-controls"><button id="rtEditSave" type="button">Save locally</button>
@@ -103,7 +96,7 @@
   const $ = id => document.getElementById(id);
   let context = null, adoRows = [], normalized = [], filtered = [], filters = {}, sort = null, page = 1;
   let generation = 0, busy = false, saving = false, exporting = false, loaded = false;
-  let filterKey = null, editingRow = null, execution = null, detailGeneration = 0;
+  let editingRow = null, execution = null, detailGeneration = 0;
   let editingBusy = false;
   let suiteScope = null, cycles = [], requestedUrl = '';
   const exportButtons = [...panel.querySelectorAll('[data-format]')];
@@ -148,7 +141,7 @@
   function reset() {
     generation++; context = null; adoRows = []; normalized = []; filtered = []; loaded = false; busy = false; page = 1;
     filters = {}; sort = null; detailGeneration++; execution = null;
-    for (const id of ['rtEditDialog', 'rtExecutionDialog', 'rtFilterDialog', 'rtNewDialog', 'rtRunDialog']) $(id).close();
+    for (const id of ['rtEditDialog', 'rtExecutionDialog', 'rtNewDialog', 'rtRunDialog']) $(id).close();
     $('rtWarnings').hidden = true; loadMappings(); render();
   }
   function renderScope() {
@@ -365,8 +358,7 @@
     svg.setAttribute('viewBox', '0 0 16 16'); svg.setAttribute('width', '14'); svg.setAttribute('height', '14');
     svg.setAttribute('aria-hidden', 'true');
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', kind === 'filter' ? 'M1 2h14L10 8v5l-4 2V8z'
-      : kind === 'asc' ? 'M8 3l6 9H2z' : kind === 'desc' ? 'M8 13l6-9H2z' : 'M8 1l4 5H4zM8 15l4-5H4z');
+    path.setAttribute('d', kind === 'asc' ? 'M8 3l6 9H2z' : kind === 'desc' ? 'M8 13l6-9H2z' : 'M8 1l4 5H4zM8 15l4-5H4z');
     path.setAttribute('fill', 'currentColor'); svg.append(path); return svg;
   }
   function link(id, text) {
@@ -377,23 +369,44 @@
     return ({ Passed: 'tc-passed', Failed: 'tc-failed', Blocked: 'rt-blocked',
       'In Progress': 'rt-progress', 'Not Executed': 'rt-neutral' })[value] || 'rt-neutral';
   }
+  const headerCells = new Map();
+  let visibleColumns = [];
+  function renderHeaders(columns) {
+    for (const [key, label] of columns) {
+      if (headerCells.has(key)) continue;
+      const cell = node('th');
+      cell.scope = 'col'; cell.dataset.key = key;
+      const sortButton = node('button', label, 'rt-sort');
+      sortButton.type = 'button'; sortButton.title = `Sort ${label}: ascending, descending, default`;
+      sortButton.onclick = () => { sort = M.nextSort(sort, key); resort(); };
+      const heading = node('div', null, 'rt-header');
+      heading.append(sortButton);
+      const filter = M.stages.includes(key) ? outcomeFilter(key, label) : textFilter(key, label);
+      cell.append(heading, filter.element);
+      headerCells.set(key, { cell, sortButton, label, filter });
+    }
+    if (columns.length !== visibleColumns.length) {
+      const row = node('tr');
+      row.append(...columns.map(([key]) => headerCells.get(key).cell));
+      $('rtHeaders').replaceChildren(row);
+      visibleColumns = columns;
+    }
+    for (const [key] of columns) {
+      const { cell, sortButton, label, filter } = headerCells.get(key);
+      const direction = sort?.key === key ? sort.direction : 'none';
+      if (sortButton.dataset.direction !== direction) {
+        sortButton.dataset.direction = direction;
+        sortButton.replaceChildren(document.createTextNode(label), icon(direction));
+        cell.setAttribute('aria-sort', { asc: 'ascending', desc: 'descending', none: 'none' }[direction]);
+      }
+      filter.update(filters[key]);
+    }
+  }
+
   function render() {
     renderRoundSummary();
     const columns = M.columns.filter(([key]) => key !== 'round3' || context?.showRound3);
-    const header = node('tr');
-    for (const [key, label] of columns) {
-      const th = node('th'); th.scope = 'col'; th.dataset.key = key;
-      th.setAttribute('aria-sort', sort?.key === key ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none');
-      const area = node('div', null, 'rt-header');
-      const sorter = node('button', label, 'rt-sort'); sorter.type = 'button'; sorter.title = `Sort ${label}: ascending, descending, default`;
-      sorter.append(icon(sort?.key === key ? sort.direction : 'none'));
-      sorter.onclick = () => { sort = M.nextSort(sort, key); resort(); };
-      const filter = node('button', null, 'rt-filter'); filter.type = 'button'; filter.setAttribute('aria-label', `Filter ${label}`);
-      filter.title = filters[key] ? `Active filter: ${label}` : `Filter ${label}`;
-      filter.classList.toggle('active', Boolean(filters[key])); filter.append(icon('filter')); filter.onclick = () => openFilter(key, label);
-      area.append(sorter, filter); th.append(area); header.append(th);
-    }
-    $('rtHeaders').replaceChildren(header);
+    renderHeaders(columns);
     const result = M.page(filtered, page, Number($('rtSize').value)); page = result.current;
     const fragment = document.createDocumentFragment();
     for (const row of result.rows) {
@@ -450,53 +463,114 @@
   }
   $('rtGo').onclick = typedPage; $('rtPage').onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); typedPage(); } };
   $('rtClear').onclick = () => { filters = {}; resort(); };
-  function openFilter(key, label) {
-    filterKey = key; $('rtFilterHeading').textContent = 'Filter - ' + label;
-    const fields = $('rtFilterFields'); fields.replaceChildren();
-    const current = filters[key] || {};
-    if (M.stages.includes(key)) {
-      const available = [...new Set([...M.outcomes, ...normalized.map(row => row[key])])];
-      const selected = current.values || available;
-      const all = node('input'); all.type = 'checkbox'; all.id = 'rtSelectAll';
-      const allLabel = node('label', 'Select All', 'rt-checkbox'); allLabel.prepend(all); fields.append(allLabel);
-      for (const value of available) {
-        const checkbox = node('input'); checkbox.type = 'checkbox'; checkbox.value = value;
-        checkbox.checked = selected.includes(value); checkbox.dataset.outcome = '1';
-        const field = node('label', value, 'rt-checkbox'); field.prepend(checkbox); fields.append(field);
-      }
-      const checks = [...fields.querySelectorAll('[data-outcome]')];
-      const sync = () => { all.checked = checks.every(input => input.checked); all.indeterminate = !all.checked && checks.some(input => input.checked); };
-      all.onchange = () => { checks.forEach(input => { input.checked = all.checked; }); sync(); };
-      checks.forEach(input => { input.onchange = sync; }); sync();
-      fields.append(node('p', 'No checked outcomes matches no rows. Clear removes this filter.', 'mini-status'));
-    } else {
-      const mode = node('select'); mode.id = 'rtFilterMode';
-      const modes = key === 'id' ? [['contains', 'Partial ID'], ['exact', 'Exact ID']]
-        : key === 'defects' ? [['contains', 'Defect ID'], ['linked', 'Linked'], ['unlinked', 'Not linked']]
-          : ['comments', 'solution'].includes(key) ? [['contains', 'Text search'], ['empty', 'Empty'], ['notEmpty', 'Not empty']]
-            : [['contains', 'Text search']];
-      for (const [value, title] of modes) mode.add(new Option(title, value));
-      mode.value = current.mode || 'contains'; const modeLabel = node('label', 'Match'); modeLabel.append(mode);
-      const input = node('input'); input.id = 'rtFilterText'; input.type = 'search'; input.value = current.text || '';
-      const searchLabel = node('label', 'Search'); searchLabel.append(input); fields.append(modeLabel, searchLabel);
-      const sync = () => { input.disabled = !['contains', 'exact'].includes(mode.value); };
-      mode.onchange = sync; sync();
-    }
-    $('rtFilterDialog').showModal();
-  }
-  $('rtFilterClose').onclick = () => $('rtFilterDialog').close();
-  $('rtFilterApply').onclick = () => {
-    if (M.stages.includes(filterKey)) filters[filterKey] = {
-      values: [...$('rtFilterFields').querySelectorAll('[data-outcome]')].filter(input => input.checked).map(input => input.value),
+  function textFilter(key, label) {
+    const element = node('div', null, 'rt-inline-filter');
+    const input = node('input');
+    input.id = `rtFilter-${key}`;
+    input.type = 'search';
+    input.placeholder = key === 'id' ? 'Filter ID' : key === 'defects' ? 'Defect ID' : 'Filter text';
+    if (key === 'id' || key === 'defects') input.inputMode = 'numeric';
+    input.setAttribute('aria-label', `Filter ${label}`);
+    element.append(input);
+
+    const modes = {
+      id: [['contains', 'Partial'], ['exact', 'Exact']],
+      defects: [['contains', 'Any link'], ['linked', 'Linked'], ['unlinked', 'Not linked']],
+      comments: [['contains', 'Any text'], ['empty', 'Empty'], ['notEmpty', 'Not empty']],
+      solution: [['contains', 'Any text'], ['empty', 'Empty'], ['notEmpty', 'Not empty']],
+    }[key];
+    const mode = modes ? node('select') : null;
+    const apply = () => {
+      filters[key] = { mode: mode?.value || 'contains', text: input.value };
+      resort();
     };
-    else {
-      const mode = $('rtFilterMode').value, text = $('rtFilterText').value;
-      if (['contains', 'exact'].includes(mode) && !text.trim()) delete filters[filterKey];
-      else filters[filterKey] = { mode, text };
+    input.oninput = apply;
+    if (mode) {
+      mode.id = `rtFilterMode-${key}`;
+      mode.setAttribute('aria-label', `${label} filter mode`);
+      for (const [value, title] of modes) mode.add(new Option(title, value));
+      mode.onchange = apply;
+      element.append(mode);
     }
-    $('rtFilterDialog').close(); resort();
-  };
-  $('rtFilterClear').onclick = () => { delete filters[filterKey]; $('rtFilterDialog').close(); resort(); };
+    return { element, update(filter = {}) {
+      const { text = '', mode: choice = 'contains' } = filter;
+      if (input.value !== text) input.value = text;
+      if (mode && mode.value !== choice) mode.value = choice;
+      input.disabled = choice !== 'contains' && choice !== 'exact';
+      element.classList.toggle('active', input.disabled || Boolean(text.trim()));
+    } };
+  }
+
+  function outcomeFilter(key, label) {
+    const element = node('div', null, 'rt-inline-filter');
+    const trigger = node('button', null, 'rt-outcome-filter');
+    trigger.type = 'button';
+    trigger.id = `rtFilter-${key}`;
+    trigger.setAttribute('aria-label', `Filter ${label}`);
+
+    const dropdown = node('div', null, 'rt-filter-dropdown');
+    dropdown.id = `rtFilterOptions-${key}`;
+    dropdown.setAttribute('popover', 'auto');
+    dropdown.setAttribute('role', 'group');
+    dropdown.setAttribute('aria-label', `${label} outcomes`);
+    trigger.popoverTargetElement = dropdown;
+    const fields = node('div', null, 'rt-filter-options');
+    const actions = node('div', null, 'rt-filter-actions');
+    const apply = node('button', 'Apply');
+    const clear = node('button', 'Clear', 'secondary-button');
+    apply.type = clear.type = 'button';
+    apply.id = `rtFilterApply-${key}`;
+    clear.onclick = () => { delete filters[key]; dropdown.hidePopover(); resort(); };
+    apply.onclick = () => {
+      const choices = [...fields.querySelectorAll('[data-outcome]')];
+      filters[key] = { values: choices.filter(input => input.checked).map(input => input.value) };
+      dropdown.hidePopover(); resort();
+    };
+    actions.append(apply, clear);
+    dropdown.append(fields, actions);
+    element.append(trigger, dropdown);
+
+    trigger.onclick = () => {
+      const rect = trigger.getBoundingClientRect();
+      const below = window.innerHeight - rect.bottom;
+      const above = rect.top;
+      const openAbove = below < 300 && above > below;
+      dropdown.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 248))}px`;
+      dropdown.style.top = openAbove ? 'auto' : `${rect.bottom + 4}px`;
+      dropdown.style.bottom = openAbove ? `${window.innerHeight - rect.top + 4}px` : 'auto';
+      dropdown.style.maxHeight = `${Math.max(80, (openAbove ? above : below) - 12)}px`;
+
+      const available = [...new Set([...M.outcomes, ...normalized.map(row => row[key]), ...(filters[key]?.values || [])])];
+      const selected = filters[key]?.values || available;
+      fields.replaceChildren();
+      const all = node('input');
+      all.type = 'checkbox';
+      const allLabel = node('label', 'Select all', 'rt-checkbox');
+      allLabel.prepend(all); fields.append(allLabel);
+      const choices = available.map(value => {
+        const checkbox = node('input');
+        checkbox.type = 'checkbox'; checkbox.value = value;
+        checkbox.checked = selected.includes(value); checkbox.dataset.outcome = '1';
+        const option = node('label', value, 'rt-checkbox');
+        option.prepend(checkbox); fields.append(option);
+        return checkbox;
+      });
+      const sync = () => {
+        all.checked = choices.every(input => input.checked);
+        all.indeterminate = !all.checked && choices.some(input => input.checked);
+      };
+      all.onchange = () => { choices.forEach(input => { input.checked = all.checked; }); sync(); };
+      choices.forEach(input => { input.onchange = sync; });
+      sync();
+    };
+
+    return { element, update(filter) {
+      const selected = filter?.values;
+      trigger.textContent = !selected ? 'All statuses' : selected.length === 1 ? selected[0] : `${selected.length} selected`;
+      trigger.setAttribute('aria-description', trigger.textContent);
+      trigger.classList.toggle('active', Boolean(selected));
+    } };
+  }
   function openEdit(row) {
     if (urlChanged()) { message('rtStatus', 'Load the changed Test Plan URL before editing tracker information.', true); return; }
     if (saving) { message('rtStatus', 'Wait for the current tracker save to finish.', true); return; }
