@@ -380,10 +380,8 @@
       sortButton.onclick = () => { sort = M.nextSort(sort, key); resort(); };
       const heading = node('div', null, 'rt-header');
       heading.append(sortButton);
-      const filter = key === 'tester' ? null
-        : M.stages.includes(key) ? outcomeFilter(key, label) : textFilter(key, label);
-      cell.append(heading);
-      if (filter) cell.append(filter.element);
+      const filter = M.stages.includes(key) ? outcomeFilter(key, label) : textFilter(key, label);
+      cell.append(heading, filter.element);
       headerCells.set(key, { cell, sortButton, label, filter });
     }
     if (columns.length !== visibleColumns.length) {
@@ -400,7 +398,7 @@
         sortButton.replaceChildren(document.createTextNode(label), icon(direction));
         cell.setAttribute('aria-sort', { asc: 'ascending', desc: 'descending', none: 'none' }[direction]);
       }
-      filter?.update(filters[key]);
+      filter.update(filters[key]);
     }
   }
 
@@ -461,7 +459,7 @@
   function render() {
     assignedTester.update(filters.tester);
     renderRoundSummary();
-    const columns = M.displayColumns.filter(([key]) => key !== 'round3' || context?.showRound3);
+    const columns = M.columns.filter(([key]) => key !== 'round3' || context?.showRound3);
     renderHeaders(columns);
     const result = M.page(filtered, page, Number($('rtSize').value)); page = result.current;
     const fragment = document.createDocumentFragment();

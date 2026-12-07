@@ -273,6 +273,7 @@ test('Assigned Tester uses current point identities and combines with a status f
   const { $, calls, exports, load, exportButtons } = ui();
   await load();
   const requestCount = calls.length;
+  assert.equal($('rtHeaders').children[0].children.some(cell => cell.dataset.key === 'tester'), false);
   const testers = $('rtFilter-tester');
   assert.equal(testers.children[0].textContent, 'All');
   assert.deepEqual(testers.children.slice(1).map(option => option.textContent),
@@ -417,7 +418,7 @@ test('editable columns have editors; script edits survive refresh, export, clear
   const row = $('rtRows').children[1];
   for (const cell of row.children) {
     const buttons = cell.children.filter(child => child.tag === 'button');
-    if (['id', 'title', 'tester'].includes(cell.dataset.key)) assert.equal(buttons.length, 0);
+    if (['id', 'title'].includes(cell.dataset.key)) assert.equal(buttons.length, 0);
     else if (M.stages.includes(cell.dataset.key)) assert.equal(cell.children[0].tag, 'select');
     else {
       assert.ok(buttons.length, `Missing editor for ${cell.dataset.key}`);
