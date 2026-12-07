@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from flask import Flask, jsonify, send_from_directory
+from flask import Flask, abort, jsonify, redirect, send_from_directory
 from flask_cors import CORS
 
 from config import AppConfig
@@ -50,6 +50,14 @@ def create_app() -> Flask:
     @app.get("/")
     def index():
         return send_from_directory(FRONTEND_DIR, "index.html")
+
+    @app.get("/restart/<launch_id>")
+    def restart_landing(launch_id):
+        if not instance_id or launch_id != instance_id:
+            abort(404)
+        response = redirect("/")
+        response.headers["Clear-Site-Data"] = '"cache"'
+        return response
 
     @app.get("/<path:path>")
     def frontend(path: str):

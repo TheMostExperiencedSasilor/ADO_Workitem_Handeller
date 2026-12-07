@@ -41,7 +41,7 @@ The former standalone `UFT_Playlist_Generator-main` PowerShell/WinForms utility 
 
 ## One-click start — one launcher per platform
 
-There are exactly **three user-facing launchers**: one for Windows, one for macOS/Unix, and one for Linux. All three do the same job:
+The Windows, macOS, and Linux start launchers use the same bootstrap:
 
 ```text
 one click -> ensure Python environment -> start/reuse detached backend
@@ -91,6 +91,17 @@ If executable permissions were removed while copying the repository, restore the
 ```bash
 chmod +x launcher/Start-Unix.command launcher/Start-Linux.sh
 ```
+
+### Clean restart after an update
+
+On Windows, double-click **`launcher/Restart-Windows.cmd`**. From a macOS or Linux terminal, pass **`--restart`** to the normal launcher:
+
+```bash
+./launcher/Start-Unix.command --restart  # macOS
+./launcher/Start-Linux.sh --restart      # Linux
+```
+
+This stops the backend recorded by this checkout, clears app Python bytecode, starts a fresh backend, and opens the app with a request to clear its HTTP cache in the browser. Saved Result Tracker data, browser storage, settings, logs, and the Python environment are preserved. Reconnect to ADO or Copilot on Setup after restarting.
 
 The configured host/port is respected; the default is `http://127.0.0.1:5000`. Runtime state is stored under `.runtime/` and logs are written to:
 

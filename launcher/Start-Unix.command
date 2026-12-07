@@ -6,7 +6,7 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT" || exit 1
 
 if [ -x "backend/.venv/bin/python" ]; then
-  exec "backend/.venv/bin/python" "start_app.py"
+  exec "backend/.venv/bin/python" "start_app.py" "$@"
 fi
 
 PYTHON=""
@@ -22,4 +22,4 @@ if [ -z "$PYTHON" ]; then
   exit 1
 fi
 
-exec "$PYTHON" "start_app.py"
+exec "$PYTHON" "start_app.py" "$@"
