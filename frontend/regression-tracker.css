@@ -98,3 +98,5 @@
 }
 .rt-run-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }
 .rt-run-fields input { width: 100%; }
+
+.rt-tester-filter { width: min(100%, 280px); margin: 12px 0; }

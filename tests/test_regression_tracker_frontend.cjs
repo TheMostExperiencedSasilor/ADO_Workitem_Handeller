@@ -19,7 +19,7 @@ const context = records => ({ records: records || {}, showRound3: false, roundRu
 const clean = count => M.normalize(dataset(count), context());
 
 test('local outcome override choices are limited to exportable result values', () => {
-  assert.deepEqual(M.overrideOutcomes, ['Passed', 'Failed', 'Blocked', 'Not Executed', 'In Progress', 'Timeout']);
+  assert.deepEqual(M.overrideOutcomes, ['Passed', 'Failed', 'Blocked', 'Timeout']);
 });
 
 test('round outcome counts include only Passed, Failed and Timeout for each round', () => {
@@ -274,7 +274,7 @@ test('Assigned Tester uses current point identities and combines with a status f
   await load();
   const requestCount = calls.length;
   const testers = $('rtFilter-tester');
-  assert.equal(testers.children[0].textContent, 'All testers');
+  assert.equal(testers.children[0].textContent, 'All');
   assert.deepEqual(testers.children.slice(1).map(option => option.textContent),
     ['QA Tester (tester-a)', 'QA Tester (tester-b)', 'Unassigned', 'Unknown / unverified']);
   testers.value = 'tester-a';
