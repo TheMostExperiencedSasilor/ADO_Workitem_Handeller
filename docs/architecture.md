@@ -45,7 +45,7 @@ The tracker loads its scope from a Test Plan URL using the shared URL parser, no
 
 Run associations are explicit. ADO imports require the selected plan and match exact point/case/configuration where recorded; fallback case/configuration matching must be unique. Distinct points are separate labeled rows. Multiple executions stay unresolved until explicitly selected. A local override takes precedence without removing imported executions or writing back to ADO.
 
-Initial Round 1 sync automatically searches completed runs from the selected plan, newest first, and chooses the first one with results mapped to the suite. It loads suite cases once while checking candidates, rejects a populated Round 1, and persists the association with revision checking. Per-round Passed/Failed/Timeout counts and bars are derived from normalized rows, so local overrides and imported results are reflected consistently.
+The run picker lists plan runs newest first. Saving explicit stage associations validates each changed run ID once and updates the cycle with revision checking. Refresh reads one saved cycle snapshot and returns it with the ADO results mapped to that snapshot. Per-round Passed/Failed/Timeout counts and bars are derived from those normalized rows, including local overrides.
 
 ## API Endpoints
 
@@ -65,8 +65,8 @@ Initial Round 1 sync automatically searches completed runs from the selected pla
 - `POST /api/result-tracker/contexts`
 - `GET /api/result-tracker/contexts/<cycleId>`
 - `PUT /api/result-tracker/contexts/<cycleId>` (local metadata, revision required)
-- `GET /api/result-tracker/contexts/<cycleId>/data`
-- `POST /api/result-tracker/contexts/<cycleId>/sync-round1`
+- `GET /api/result-tracker/contexts/<cycleId>/data` (ADO rows and the cycle revision used to map them)
+- `GET /api/result-tracker/contexts/<cycleId>/runs` (candidate ADO runs for explicit stage associations)
 - `GET /api/result-tracker/contexts/<cycleId>/executions/<runId>/<resultId>`
 - `POST /api/result-tracker/defects/validate` (ADO reads only)
 - `POST /api/result-tracker/export` (loaded data only; no ADO requests)

@@ -2,7 +2,7 @@
   'use strict';
   const stages = ['round1', 'round2', 'round3', 'single', 'manual'];
   const roundStages = ['round1', 'round2', 'round3'];
-  const overrideOutcomes = ['Passed', 'Failed', 'Timeout'];
+  const overrideOutcomes = ['Passed', 'Failed', 'Blocked', 'Not Executed', 'In Progress', 'Timeout'];
   const roundOutcomes = ['Passed', 'Failed', 'Timeout'];
   const outcomes = ['Not Executed', 'In Progress', 'Passed', 'Failed', 'Blocked', 'Aborted',
     'Inconclusive', 'Timeout', 'Error', 'Warning', 'Not Applicable', 'Paused', 'Unspecified'];
@@ -43,6 +43,7 @@
       if (filter.mode === 'empty' || filter.mode === 'unlinked') return !value.trim();
       if (filter.mode === 'notEmpty' || filter.mode === 'linked') return Boolean(value.trim());
       if (key === 'id' && filter.mode === 'exact') return String(row.id) === filter.text.trim();
+      if (key === 'defects') return row.defects.some(id => String(id) === (filter.text || '').trim());
       return value.toLocaleLowerCase().includes((filter.text || '').toLocaleLowerCase());
     });
   }
@@ -61,7 +62,12 @@
     }
     return textCompare(a[key] || '', b[key] || '');
   }
-  function process(rows, filters = {}, sort = null) {
+  function process(rows, filters = {}, sort = null, showRound3 = true) {
+    if (!showRound3) {
+      const { round3, ...visibleFilters } = filters;
+      filters = visibleFilters;
+      if (sort?.key === 'round3') sort = null;
+    }
     const filtered = rows.filter(row => matches(row, filters));
     if (!sort) return filtered;
     return filtered.map((row, index) => ({ row, index })).sort((a, b) =>

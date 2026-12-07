@@ -62,7 +62,8 @@ def reader_with(points, results=None, count=1):
         if path == "test/runs/10":
             return {"id": 10, "plan": {"id": "2"}}, None
         if path == "test/Runs/10/results":
-            return {"value": results or []}, None
+            offset = params.get("$skip", 0)
+            return {"value": (results or [])[offset:offset + params.get("$top", 1000)]}, None
         raise AssertionError(path)
     reader.get = get
     return reader, calls
@@ -134,32 +135,6 @@ def test_plan_runs_are_listed_with_metadata_and_wrong_plan_entries_are_excluded(
         "startedDate": "2026-12-01T00:00:00Z", "completedDate": "", "totalTests": 4,
     }]
     reader.pages.assert_called_once_with("test/runs", {"planId": 2}, skip=True)
-
-
-def test_initial_sync_uses_latest_completed_run_with_suite_results_and_loads_cases_once():
-    reader, calls = reader_with([point(11)])
-    reader.runs = Mock(return_value=[
-        {"id": 20, "state": "Completed", "startedDate": "2026-12-01T00:00:00Z", "completedDate": ""},
-        {"id": 21, "state": "InProgress", "startedDate": "2026-12-03T00:00:00Z", "completedDate": ""},
-        {"id": 19, "state": "Completed", "startedDate": "2026-11-30T00:00:00Z", "completedDate": ""},
-    ])
-    original_get = reader.get
-
-    def get(path, params=None):
-        if path in {"test/runs/19", "test/runs/20"}:
-            return {"id": int(path.rsplit("/", 1)[1]), "plan": {"id": "2"}}, None
-        if path == "test/Runs/20/results":
-            return {"value": [result(200, 99, case_id=2)]}, None
-        if path == "test/Runs/19/results":
-            return {"value": [result(190, 11, value="Timeout")]}, None
-        return original_get(path, params)
-    reader.get = get
-
-    run_id, imported = reader.sync_initial_round1({"planId": 2, "suiteId": 3})
-
-    assert run_id == 19
-    assert imported["rows"][0]["executions"]["round1"][0]["outcome"] == "Timeout"
-    assert len([path for path, _ in calls if path.endswith("/TestCase")]) == 1
 
 
 def test_conflicting_identity_and_wrong_run_plan():
@@ -297,35 +272,67 @@ def test_api_logger_compatibility_and_tracker_read_only(api, monkeypatch):
     assert "/api/test-plans/publish-test-run" in {rule.rule for rule in client.application.url_map.iter_rules()}
 
 
-def test_sync_round1_imports_only_into_an_empty_round(api, monkeypatch):
+def test_run_picker_only_lists_runs_for_the_saved_plan(api, monkeypatch):
+    client, store = api
+    context = store.create(json.dumps(["org", "project"]), 2, 3, "Cycle")
+    runs = Mock(return_value=[
+        {"id": 10, "startedDate": "2026-12-01", "completedDate": ""},
+        {"id": 20, "startedDate": "2026-12-03", "completedDate": ""},
+    ])
+    monkeypatch.setattr(TrackerReader, "runs", runs)
+
+    response = client.get(f"/api/result-tracker/contexts/{context['id']}/runs")
+
+    assert response.status_code == 200
+    assert [run["id"] for run in response.json["runs"]] == [20, 10]
+    runs.assert_called_once_with(2)
+    assert store.get(json.dumps(["org", "project"]), context["id"]) == context
+
+
+def test_explicit_run_assignment_validates_plan_and_returns_current_revision(api, monkeypatch):
     client, store = api
     scope = json.dumps(["org", "project"])
     context = store.create(scope, 2, 3, "Cycle")
-    dataset = {"rows": [{"executions": {"round1": [{"resultId": 100}]}}], "warnings": [], "baseUrl": "https://dev.azure.com/org/project"}
-    monkeypatch.setattr(TrackerReader, "sync_initial_round1", Mock(return_value=(10, dataset)))
-    response = client.post(f"/api/result-tracker/contexts/{context['id']}/sync-round1",
-                           json={"revision": context["revision"]})
+    path = f"/api/result-tracker/contexts/{context['id']}"
+    reader, _ = reader_with([point(11)], [result(100, 11, value="Timeout")])
+    monkeypatch.setattr(TrackerReader, "get", lambda self, *args: reader.get(*args))
+    validate = Mock(wraps=reader.run)
+    monkeypatch.setattr(TrackerReader, "run", validate)
+
+    body = {**context, "roundRuns": {"round2": 10, "manual": 10},
+            "records": {"1:11:7": {"comments": "Retain notes", "overrides": {"round1": "Blocked"}}}}
+    response = client.put(path, json=body)
     assert response.status_code == 200
-    assert response.json["context"]["roundRuns"]["round1"] == 10
-    assert response.json["data"] == dataset
-    assert response.json["runId"] == 10
+    validate.assert_called_once_with(10, 2)
 
-    retry = client.post(f"/api/result-tracker/contexts/{context['id']}/sync-round1",
-                        json={"revision": response.json["context"]["revision"]})
-    assert retry.status_code == 400
-    assert "Round 1 already contains results" in retry.json["error"]
+    snapshot = client.get(path + "/data").json
+    assert snapshot["context"]["revision"] == response.json["revision"]
+    assert snapshot["context"]["roundRuns"]["round1"] is None
+    assert snapshot["context"]["records"]["1:11:7"]["comments"] == "Retain notes"
+    assert set(snapshot["rows"][0]["executions"]) == {"round2", "manual"}
+    assert snapshot["rows"][0]["executions"]["round2"][0]["outcome"] == "Timeout"
 
-
-def test_sync_round1_rejects_runs_without_suite_results(api, monkeypatch):
-    client, store = api
-    context = store.create(json.dumps(["org", "project"]), 2, 3, "Cycle")
-    monkeypatch.setattr(TrackerReader, "sync_initial_round1",
-                        Mock(side_effect=ValueError("No completed ADO run for this Test Plan has results mapped to this suite.")))
-    response = client.post(f"/api/result-tracker/contexts/{context['id']}/sync-round1",
-                           json={"revision": context["revision"]})
+    validate.side_effect = ValueError("Run is from another plan.")
+    response = client.put(path, json={**snapshot["context"], "roundRuns": {"round3": 20}})
     assert response.status_code == 400
-    assert "No completed ADO run" in response.json["error"]
-    assert store.get(json.dumps(["org", "project"]), context["id"])["roundRuns"]["round1"] is None
+    assert store.get(scope, context["id"]) == snapshot["context"]
+
+
+def test_suite_url_must_match_the_connected_project(api, monkeypatch):
+    client, _ = api
+    get = Mock(return_value=({"name": "Suite"}, None))
+    monkeypatch.setattr(TrackerReader, "get", get)
+    for host_and_path in ("dev.azure.com/other/project", "dev.azure.com/org/other", "example.org/org/project"):
+        response = client.post("/api/result-tracker/load-suite", json={
+            "url": f"https://{host_and_path}/_testPlans/execute?planId=2&suiteId=3",
+        })
+        assert response.status_code == 400
+        assert "connected on Setup" in response.json["error"]
+    get.assert_not_called()
+    response = client.post("/api/result-tracker/load-suite", json={
+        "url": "https://org.visualstudio.com/project/_testPlans/define?planId=2&suiteId=3",
+    })
+    assert response.status_code == 200
 
 
 def test_api_failures_are_redacted_and_conflicts_explicit(api, monkeypatch):
@@ -343,7 +350,7 @@ def test_url_loading_reuses_saved_cycles_and_isolates_suite_scopes(api, monkeypa
     client, store = api
     get = Mock(return_value=({"name": "Selected Suite"}, None))
     monkeypatch.setattr(TrackerReader, "get", get)
-    url = "https://dev.azure.com/copied-org/copied-project/_testPlans/execute?planId=2&suiteId=3"
+    url = "https://dev.azure.com/org/project/_testPlans/execute?planId=2&suiteId=3"
     response = client.post("/api/result-tracker/load-suite", json={"url": url})
     assert response.status_code == 200
     assert (response.json["planId"], response.json["suiteId"], response.json["suiteName"]) == (2, 3, "Selected Suite")
@@ -429,13 +436,12 @@ def test_formula_protection_in_both_formats(formula):
         data["format"] = fmt
         stream, _, _ = make_export(data, fake_client().base_url)
         if fmt == "xlsx":
-            value = load_workbook(stream).active.cell(2, 2).value
-            # XML normalizes a standalone CR to LF on workbook parsing.
-            expected = "'" + formula.replace("\r", "\n")
+            cell = load_workbook(stream).active.cell(2, 2)
+            assert cell.data_type == "s"
+            value = cell.value
         else:
             value = list(csv.reader(io.StringIO(stream.getvalue().decode("utf-8-sig"))))[1][1]
-            expected = "'" + formula
-        assert value == expected
+        assert value == "'" + formula
 
 
 def test_csv_bom_multiline_unicode_column_shape_and_all_rows(api, monkeypatch):
@@ -462,11 +468,15 @@ def test_csv_bom_multiline_unicode_column_shape_and_all_rows(api, monkeypatch):
 
 @pytest.mark.parametrize("count", [100, 500, 1000, 5000])
 def test_representative_loading_and_export_performance(count, capsys):
-    reader, calls = reader_with([point(i, case_id=i) for i in range(1, count + 1)], count=count)
+    ids = range(1, count + 1)
+    reader, calls = reader_with([point(i, case_id=i) for i in ids],
+                                [result(i, i, case_id=i) for i in ids], count=count)
     started = perf_counter()
-    dataset = reader.dataset({"planId": 2, "suiteId": 3, "roundRuns": {}})
+    dataset = reader.dataset({"planId": 2, "suiteId": 3, "roundRuns": {"round1": 10}})
     load_ms = (perf_counter() - started) * 1000
-    assert len(dataset["rows"]) == count and len(calls) == 3 + (count + 199) // 200
+    assert len(dataset["rows"]) == count
+    assert all(row["executions"]["round1"][0]["outcome"] == "Passed" for row in dataset["rows"])
+    assert len(calls) == 3 + (count + 199) // 200 + 1 + (count // 1000 + 1)
     times = []
     for fmt in ("xlsx", "csv"):
         started = perf_counter()

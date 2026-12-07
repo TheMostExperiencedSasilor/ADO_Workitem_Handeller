@@ -16,7 +16,7 @@ const context = records => ({ records: records || {}, showRound3: false, roundRu
 const clean = count => M.normalize(dataset(count), context());
 
 test('local outcome override choices are limited to exportable result values', () => {
-  assert.deepEqual(M.overrideOutcomes, ['Passed', 'Failed', 'Timeout']);
+  assert.deepEqual(M.overrideOutcomes, ['Passed', 'Failed', 'Blocked', 'Not Executed', 'In Progress', 'Timeout']);
 });
 
 test('round outcome counts include only Passed, Failed and Timeout for each round', () => {
@@ -86,6 +86,7 @@ test('comments/solutions empty, nonempty and text filters; defects linked and ID
   assert.equal(M.process(rows, { comments: { text: 'ENVIRONMENT' }, solution: { text: 'retry' } }).length, 1);
   assert.equal(M.process(rows, { defects: { mode: 'linked' } }).length, 2);
   assert.equal(M.process(rows, { defects: { text: '456' } }).length, 1);
+  assert.equal(M.process(rows, { defects: { text: '45' } }).length, 0);
   assert.equal(M.process(rows, { defects: { mode: 'unlinked' } }).length, 1);
   assert.deepEqual(M.parseDefects('123, 456;123'), [123, 456]);
   for (const text of ['abc', '0', '-1', '2147483648', '12.4']) assert.throws(() => M.parseDefects(text));
@@ -145,6 +146,7 @@ function ui() {
     close() { this.open = false; }
     remove() {}
     click() {}
+    focus() {}
     querySelectorAll(selector) {
       const all = this.children.flatMap(child => [child, ...child.querySelectorAll(selector)]);
       return all.filter(child => selector === '[data-outcome]' ? child.dataset.outcome
@@ -180,18 +182,17 @@ function ui() {
         contexts: [contexts.get(suiteId === 4 ? 'other' : 'one')] };
     }
     if (path.startsWith('/contexts?')) return { contexts: [contexts.get('one'), contexts.get('two')] };
-    if (path.endsWith('/sync-round1')) {
-      const old = contexts.get('one');
-      const saved = { ...old, roundRuns: { ...old.roundRuns, round1: 20 }, revision: old.revision + 1 };
-      contexts.set('one', saved);
-      const rows = dataset().map(row => ({ ...row, executions: { round1: row.executions.round1.map(item =>
-        ({ ...item, runId: 20 })) } }));
-      return { context: saved, data: { rows, baseUrl: 'https://dev.azure.com/org/project', warnings: [] }, runId: 20 };
+    const id = path.split('/')[2], old = contexts.get(id);
+    if (path.endsWith('/runs')) return { runs: [{ id: 20, name: 'Regression', state: 'Completed' }] };
+    if (path.endsWith('/data')) {
+      const rows = dataset().map(row => ({ ...row, executions: Object.fromEntries(
+        Object.entries(old.roundRuns).filter(([, runId]) => runId != null).map(([stage, runId]) =>
+          [stage, row.executions.round1.map(item => ({ ...item, runId }))])
+      ) }));
+      return { context: old, rows, baseUrl: 'https://dev.azure.com/org/project', warnings: [] };
     }
-    if (path.endsWith('/data')) return { rows: dataset(), baseUrl: 'https://dev.azure.com/org/project', warnings: [] };
     if (path === '/defects/validate') return { defects: JSON.parse(options.body).ids.map(id => ({ id, valid: true, accessible: true })) };
     if (path === '/export') { exports.push(JSON.parse(options.body)); return {}; }
-    const id = path.split('/')[2], old = contexts.get(id);
     if (options.method === 'PUT') {
       const saved = { ...old, ...JSON.parse(options.body), revision: old.revision + 1 }; contexts.set(id, saved); return saved;
     }
@@ -279,18 +280,62 @@ test('UI editing, persistence errors retain drafts, round 3 preservation and ref
   assert.doesNotMatch($('rtRows').textContent, /环境/);
 });
 
-test('one-click ADO sync imports the latest mapped run as Round 1 and refreshes counts and chart', async () => {
-  const app = ui(), { $, load, contexts } = app;
-  contexts.get('one').roundRuns.round1 = null;
+test('ADO runs are explicitly associated, changed and removed per stage', async () => {
+  const { $, load, contexts, calls } = ui();
+  contexts.get('one').roundRuns = { round1: null };
   await load();
-  assert.equal($('rtSyncAdo').disabled, false);
-  await $('rtSyncAdo').onclick();
-  assert.equal(contexts.get('one').roundRuns.round1, 20);
-  assert.match($('rtStatus').textContent, /Synced ADO run 20 as Round 1/);
-  assert.equal($('rtRoundCounts').children[0].children[1].textContent, '30');
-  assert.equal($('rtRoundCounts').children[0].children[2].textContent, '30');
-  assert.equal($('rtRoundChart').children[0].children[1].children.length, 3);
-  assert.equal($('rtSyncAdo').disabled, true);
+  assert.equal(calls.some(([path]) => path.endsWith('/runs')), false);
+
+  await $('rtManageRuns').onclick();
+  assert.equal($('rtRunChoices').children[0].value, '20');
+  assert.equal($('rtRun-round1').value, '');
+  await $('rtRunSave').onclick();
+  assert.equal(calls.some(([, options]) => options.method === 'PUT'), false);
+
+  await $('rtManageRuns').onclick();
+  $('rtRun-round2').value = 'wrong';
+  await $('rtRunSave').onclick();
+  assert.match($('rtRunStatus').textContent, /positive ADO run ID/);
+  assert.equal($('rtRunDialog').open, true);
+  $('rtRun-round2').value = '20';
+  $('rtRun-round3').value = '20';
+  $('rtRun-single').value = '20';
+  $('rtRun-manual').value = '20';
+  await $('rtRunSave').onclick();
+  assert.deepEqual(contexts.get('one').roundRuns, { round1: null, round2: 20, round3: 20, single: 20, manual: 20 });
+  assert.equal($('rtRoundCounts').children[1].children[1].textContent, '30');
+  assert.match($('rtRows').textContent, /Passed/);
+
+  await $('rtManageRuns').onclick();
+  $('rtRun-round2').value = '';
+  await $('rtRunSave').onclick();
+  assert.equal(contexts.get('one').roundRuns.round2, null);
+  assert.equal(contexts.get('one').roundRuns.round3, 20);
+});
+
+test('refresh uses the server revision and suspends a hidden Round 3 filter and sort', async () => {
+  const app = ui(), { $, load, contexts, header } = app;
+  await load();
+  const saved = contexts.get('one');
+  saved.revision = 2;
+  saved.showRound3 = true;
+  saved.roundRuns = { round1: 10, round3: 20 };
+  await $('rtRefresh').onclick();
+  assert.equal($('rtRound3').checked, true);
+  header('round3')[0].onclick();
+  header('round3')[1].onclick();
+  $('rtFilterFields').querySelectorAll('[data-outcome]').forEach(input => {
+    input.checked = input.value === 'Passed';
+  });
+  $('rtFilterApply').onclick();
+  assert.match($('rtCount').textContent, /Showing 30 of 60/);
+  $('rtRound3').checked = false;
+  await $('rtRound3').onchange();
+  assert.match($('rtCount').textContent, /Showing 60 of 60/);
+  assert.equal(JSON.parse(app.calls.find(([, options]) => options.method === 'PUT')[1].body).revision, 2);
+  $('rtRound3').checked = true;
+  await $('rtRound3').onchange();
+  assert.match($('rtCount').textContent, /Showing 30 of 60/);
 });
 
 test('every non-ID/Title column has an editor; script edits survive refresh, export, clearing and resetting', async () => {

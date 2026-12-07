@@ -70,3 +70,5 @@
 @media (max-width: 760px) {
   .rt-round-summary-content { grid-template-columns: 1fr; }
 }
+.rt-run-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }
+.rt-run-fields input { width: 100%; }
