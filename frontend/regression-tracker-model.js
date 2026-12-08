@@ -2,7 +2,8 @@
   'use strict';
   const stages = ['round1', 'round2', 'round3', 'single', 'manual'];
   const roundStages = ['round1', 'round2', 'round3'];
-  const overrideOutcomes = ['Passed', 'Failed', 'Blocked', 'Timeout'];
+  const overrideOutcomes = ['Not Executed', 'In Progress', 'Passed', 'Failed', 'Blocked', 'Aborted',
+    'Inconclusive', 'Timeout', 'Error', 'Warning', 'Not Applicable', 'Paused', 'Unspecified'];
   const roundOutcomes = ['Passed', 'Failed', 'Timeout'];
   const outcomes = ['Not Executed', 'In Progress', 'Passed', 'Failed', 'Blocked', 'Aborted',
     'Inconclusive', 'Timeout', 'Error', 'Warning', 'Not Applicable', 'Paused', 'Unspecified'];
@@ -12,7 +13,7 @@
     ['single', 'Single Run'], ['manual', 'Manual Run'], ['comments', 'Comments'],
     ['solution', 'Solution'], ['defects', 'Defect'],
   ];
-  const displayColumns = [...columns.slice(0, 3), ['tester', 'Assigned Tester'], ...columns.slice(3)];
+  const displayColumns = columns;
   const emptyIdentity = '00000000-0000-0000-0000-000000000000';
 
   function normalize(rows, context) {
@@ -27,20 +28,24 @@
         comments: saved.comments || '', solution: saved.solution || '', defects: saved.defects || [],
         sources: { script: saved.scriptOverride == null ? 'ADO' : 'Local override' }, selected: {} };
       for (const stage of stages) {
-        const candidates = (row.executions[stage] || []).filter(item => item.runId === context.roundRuns[stage]);
+        const snapshot = saved.snapshots?.[stage];
+        const candidates = snapshot?.executions || [];
         const selection = saved.selections?.[stage];
         const chosen = candidates.find(item => item.runId === selection?.runId && item.resultId === selection?.resultId)
           || (candidates.length === 1 ? candidates[0] : null);
         result.selected[stage] = chosen;
         if (saved.overrides?.[stage]) {
           result[stage] = saved.overrides[stage]; result.sources[stage] = 'Local override';
+        } else if (snapshot?.outcome) {
+          result[stage] = snapshot.outcome; result.sources[stage] = `${snapshot.source} snapshot`;
         } else if (chosen) {
-          result[stage] = chosen.outcome; result.sources[stage] = 'ADO';
+          result[stage] = chosen.outcome; result.sources[stage] = 'Legacy ADO snapshot';
         } else {
           result[stage] = candidates.length > 1 ? 'Unassigned (multiple results)' : 'Not Executed';
-          result.sources[stage] = candidates.length > 1 ? 'Choose an execution' : 'No mapped execution';
+          result.sources[stage] = candidates.length > 1 ? 'Choose a saved execution' : 'Empty (no saved result)';
         }
       }
+      result.executions = Object.fromEntries(stages.map(stage => [stage, saved.snapshots?.[stage]?.executions || []]));
       return result;
     });
   }

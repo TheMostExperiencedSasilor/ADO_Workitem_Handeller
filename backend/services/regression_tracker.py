@@ -1,4 +1,4 @@
-"""Read-only regression data, explicit execution mapping, and local persistence."""
+"""Read-only suite data, regression snapshots, and local persistence."""
 import json
 import re
 import sqlite3
@@ -109,25 +109,11 @@ class TrackerReader:
     def run(self, run_id, plan_id):
         data, _ = self.get(f"test/runs/{run_id}")
         if str((data.get("plan") or {}).get("id")) != str(plan_id):
-            raise ValueError("Selected run does not record the selected Test Plan. Leave it unassigned or use a local override.")
+            raise ValueError("Legacy run does not record the selected Test Plan. Migration stopped; the original tracker remains unchanged.")
         return data
 
-    def runs(self, plan_id):
-        runs = self.pages("test/runs", {"planId": positive_id(plan_id)}, skip=True)
-        result = []
-        for item in runs:
-            item_plan = (item.get("plan") or {}).get("id")
-            if item_plan is not None and str(item_plan) != str(plan_id):
-                continue
-            result.append({
-                "id": positive_id(item.get("id")),
-                "name": str(item.get("name") or ""),
-                "state": str(item.get("state") or ""),
-                "startedDate": str(item.get("startedDate") or ""),
-                "completedDate": str(item.get("completedDate") or ""),
-                "totalTests": item.get("totalTests", 0),
-            })
-        return result
+    def points(self, plan_id, suite_id):
+        return self.pages(f"testplan/Plans/{plan_id}/Suites/{suite_id}/TestPoint")
 
     def cases(self, plan_id, suite_id):
         path = f"testplan/Plans/{plan_id}/Suites/{suite_id}"
@@ -246,8 +232,23 @@ class TrackerReader:
 
     def dataset(self, context):
         rows, warnings = self.cases(context["planId"], context["suiteId"])
-        data = self._run_data(rows, warnings, context, context["roundRuns"])
-        return {**data, "baseUrl": self.client.base_url}
+        return {"rows": rows, "warnings": warnings, "baseUrl": self.client.base_url}
+
+    def migrate(self, context, rows, warnings):
+        """Freeze legacy executions once; failure leaves the original document intact."""
+        if context.get("legacyMigrated"):
+            return
+        self._run_data(rows, warnings, context, context["roundRuns"])
+        for row in rows:
+            if not row["executions"]:
+                continue
+            record = context["records"].setdefault(row["key"], {})
+            snapshots = record.setdefault("snapshots", {})
+            for stage, executions in row["executions"].items():
+                snapshots.setdefault(stage, {"source": "Legacy ADO", "outcome": "",
+                                              "date": "", "executions": executions})
+        context["legacyMigrated"] = True
+        context["migrationWarnings"] = list(warnings)
 
     def defects(self, ids):
         if not ids:
@@ -301,11 +302,8 @@ def validated_document(payload):
         raise ValueError("Invalid tracker records.")
     clean = {}
     for key, record in records.items():
-        if not re.fullmatch(r"[1-9][0-9]{0,9}:[0-9]{1,10}:[0-9]{1,10}", key) or not isinstance(record, dict):
+        if not valid_row_key(key) or not isinstance(record, dict):
             raise ValueError("Invalid test case/point/configuration identity.")
-        ids = [int(part) for part in key.split(":")]
-        if any(value > 2147483647 for value in ids):
-            raise ValueError("Invalid tracker identity.")
         texts = {}
         for field in ("comments", "solution"):
             value = record.get(field, "")
@@ -333,8 +331,57 @@ def validated_document(payload):
             clean_selections[stage] = {"runId": positive_id(value.get("runId")),
                                        "resultId": positive_id(value.get("resultId"))}
         clean[key] = {**texts, "scriptOverride": script_override, "defects": defects,
-                      "overrides": overrides, "selections": clean_selections}
-    return {"name": name.strip(), "roundRuns": runs, "showRound3": show, "records": clean}
+                      "overrides": overrides, "selections": clean_selections,
+                      "snapshots": validated_snapshots(record.get("snapshots", {}))}
+    suite_keys = payload.get("suiteKeys")
+    if suite_keys is not None and (not isinstance(suite_keys, list) or len(suite_keys) > 20000
+                                  or any(not valid_row_key(key) for key in suite_keys)):
+        raise ValueError("Invalid loaded suite identities.")
+    migrated = payload.get("legacyMigrated", False)
+    warnings = payload.get("migrationWarnings", [])
+    if type(migrated) is not bool or not isinstance(warnings, list) or any(
+            not isinstance(value, str) or len(value) > 30000 for value in warnings):
+        raise ValueError("Invalid legacy migration information.")
+    return {"name": name.strip(), "roundRuns": runs, "showRound3": show, "records": clean,
+            "suiteKeys": suite_keys, "legacyMigrated": migrated, "migrationWarnings": warnings}
+
+
+def valid_row_key(key):
+    return (isinstance(key, str) and bool(re.fullmatch(r"[1-9][0-9]{0,9}:[0-9]{1,10}:[0-9]{1,10}", key))
+            and all(int(part) <= 2147483647 for part in key.split(":")))
+
+
+def validated_snapshots(value):
+    if not isinstance(value, dict) or set(value) - set(STAGES):
+        raise ValueError("Invalid regression snapshots.")
+    clean = {}
+    for stage, snapshot in value.items():
+        if not isinstance(snapshot, dict) or snapshot.get("source") not in {"ADO", "CSV", "Legacy ADO"}:
+            raise ValueError("Invalid snapshot source.")
+        texts = {}
+        for field in ("outcome", "date", "file"):
+            text = snapshot.get(field, "")
+            if not isinstance(text, str) or len(text) > 2000:
+                raise ValueError("Invalid snapshot metadata.")
+            texts[field] = text
+        if texts["outcome"] and texts["outcome"] not in OUTCOMES:
+            raise ValueError("Invalid snapshot outcome.")
+        executions = snapshot.get("executions", [])
+        if not isinstance(executions, list) or len(executions) > 20000:
+            raise ValueError("Invalid legacy executions.")
+        clean_executions = []
+        for execution in executions:
+            if not isinstance(execution, dict):
+                raise ValueError("Invalid legacy execution.")
+            item = {field: positive_id(execution.get(field)) for field in ("runId", "resultId")}
+            for field in ("outcome", "date", "tester", "configuration"):
+                text = execution.get(field, "")
+                if not isinstance(text, str) or len(text) > 2000:
+                    raise ValueError("Invalid legacy execution metadata.")
+                item[field] = text
+            clean_executions.append(item)
+        clean[stage] = {"source": snapshot["source"], **texts, "executions": clean_executions}
+    return clean
 
 
 class TrackerStore:

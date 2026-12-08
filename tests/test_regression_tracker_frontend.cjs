@@ -15,11 +15,18 @@ function dataset(count = 60) {
     executions: { round1: [{ runId: 10, resultId: index + 100, outcome: index % 2 ? 'Passed' : 'Failed' }] },
   }));
 }
-const context = records => ({ records: records || {}, showRound3: false, roundRuns: { round1: 10 } });
-const clean = count => M.normalize(dataset(count), context());
+const context = (records = {}, rows = dataset()) => ({
+  records: Object.fromEntries(rows.map(row => [row.key, {
+    snapshots: { round1: { source: 'Legacy ADO', executions: row.executions.round1 } }, ...records[row.key],
+  }])), showRound3: false, roundRuns: { round1: 10 },
+});
+const clean = count => { const rows = dataset(count); return M.normalize(rows, context({}, rows)); };
 
-test('local outcome override choices are limited to exportable result values', () => {
-  assert.deepEqual(M.overrideOutcomes, ['Passed', 'Failed', 'Blocked', 'Timeout']);
+test('snapshots normalize without any live execution association', () => {
+  const row = dataset(1)[0];
+  const saved = { records: { [row.key]: { snapshots: { round2: { source: 'CSV', outcome: 'Timeout' } } } } };
+  assert.equal(M.normalize([row], saved)[0].round2, 'Timeout');
+  assert.equal(M.normalize([row], saved)[0].round1, 'Not Executed');
 });
 
 test('round outcome counts include only Passed, Failed and Timeout for each round', () => {
@@ -31,12 +38,12 @@ test('round outcome counts include only Passed, Failed and Timeout for each roun
 test('explicit imported results, missing results, local overrides and ambiguous selections', () => {
   const rows = dataset(2);
   rows[0].executions.round1.push({ runId: 10, resultId: 999, outcome: 'Blocked' });
-  let normalized = M.normalize(rows, context());
+  let normalized = M.normalize(rows, context({}, rows));
   assert.equal(normalized[0].round1, 'Unassigned (multiple results)');
   assert.equal(normalized[0].round2, 'Not Executed');
-  assert.equal(normalized[1].sources.round1, 'ADO');
+  assert.equal(normalized[1].sources.round1, 'Legacy ADO snapshot');
   const saved = context({ [rows[0].key]: { comments: '注释\n"quoted"', solution: 'Rerun', defects: [123],
-    selections: { round1: { runId: 10, resultId: 999 } }, overrides: { round3: 'Passed', manual: 'Blocked' } } });
+    selections: { round1: { runId: 10, resultId: 999 } }, overrides: { round3: 'Passed', manual: 'Blocked' } } }, rows);
   normalized = M.normalize(rows, saved);
   assert.equal(normalized[0].round1, 'Blocked');
   assert.equal(normalized[0].round3, 'Passed');
@@ -45,7 +52,7 @@ test('explicit imported results, missing results, local overrides and ambiguous 
   assert.equal(M.normalize(rows, saved)[0].round3, 'Passed');
   assert.equal(M.normalize(dataset(2), saved)[0].comments, '注释\n"quoted"');
   saved.roundRuns.round1 = 20;
-  assert.equal(M.normalize(rows, saved)[0].round1, 'Not Executed');
+  assert.equal(M.normalize(rows, saved)[0].round1, 'Blocked');
 });
 
 test('local script names, including explicit blanks, drive filtering and sorting without changing imported data', () => {
@@ -176,7 +183,7 @@ function ui() {
   const $ = id => nodes.get(id);
   const panel = new Element(); panel.id = 'regressionTrackerPanel';
   const context1 = { id: 'one', planId: 2, suiteId: 3, revision: 1, name: 'Cycle 1',
-    records: {}, roundRuns: { round1: 10 }, showRound3: false };
+    records: context().records, roundRuns: { round1: 10 }, showRound3: false };
   const context2 = { ...context1, id: 'two', name: 'Cycle 2', records: {} };
   const otherSuite = { ...context1, id: 'other', suiteId: 4, name: 'Other suite cycle', records: {} };
   const contexts = new Map([['one', context1], ['two', context2], ['other', otherSuite]]);
@@ -188,7 +195,6 @@ function ui() {
     }
     if (path.startsWith('/contexts?')) return { contexts: [contexts.get('one'), contexts.get('two')] };
     const id = path.split('/')[2], old = contexts.get(id);
-    if (path.endsWith('/runs')) return { runs: [{ id: 20, name: 'Regression', state: 'Completed' }] };
     if (path.endsWith('/data')) {
       const rows = dataset().map(row => ({ ...row, executions: Object.fromEntries(
         Object.entries(old.roundRuns).filter(([, runId]) => runId != null).map(([stage, runId]) =>
@@ -208,7 +214,7 @@ function ui() {
     document: { getElementById: $, createElement: tag => new Element(tag),
       createElementNS: (_, tag) => new Element(tag), createDocumentFragment: () => new Element('#fragment'),
       createTextNode: text => new Element('#text', text), body: new Element('body') },
-    Option, console, URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
+    Option, console, TextDecoder, URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
     fetch: async (url, options = {}) => {
       const path = url.replace('/api/result-tracker', ''); calls.push([path, options]);
       const data = await respond(path, options);
@@ -229,6 +235,12 @@ function ui() {
     currentRespond: () => respond, exportButtons: panel.querySelectorAll('[data-format]') };
 }
 
+function selectOutcomes($, stage, values) {
+  const select = $(`rtFilter-${stage}`);
+  select.children.forEach(option => { option.selected = values.includes(option.value); });
+  select.onchange();
+}
+
 test('UI independent filtering/sorting, active indicators, pagination and all/filtered exports before pagination', async () => {
   const { $, calls, exports, load, header, exportButtons } = ui();
   await load();
@@ -247,15 +259,10 @@ test('UI independent filtering/sorting, active indicators, pagination and all/fi
   $('rtNext').onclick(); assert.equal($('rtPageInfo').textContent, 'Page 2 of 3');
   $('rtPage').value = '999'; $('rtGo').onclick(); assert.match($('rtPageError').textContent, /whole page/);
   $('rtSize').value = '50'; $('rtSize').onchange(); assert.equal($('rtRows').children.length, 50);
-  $('rtFilter-round1').onclick();
-  $('rtFilterOptions-round1').querySelectorAll('[data-outcome]').forEach(input => { input.checked = false; });
-  $('rtFilterApply-round1').onclick(); assert.match($('rtRows').textContent, /No test cases match/);
+  selectOutcomes($, 'round1', []); assert.match($('rtRows').textContent, /No test cases match/);
   $('rtClear').onclick();
-  $('rtFilter-round1').onclick();
-  $('rtFilterOptions-round1').querySelectorAll('[data-outcome]').forEach(input => { input.checked = input.value === 'Passed'; });
-  $('rtFilterApply-round1').onclick();
-  assert.equal($('rtFilter-round1').textContent, 'Passed');
-  assert.equal($('rtFilter-round1').classes.has('active'), true);
+  selectOutcomes($, 'round1', ['Passed']);
+  assert.equal($('rtFilter-round1').children.find(option => option.value === 'Passed').selected, true);
   $('rtFilter-title').value = 'be';
   $('rtFilter-title').oninput();
   $('rtFilter-title').value = 'beta';
@@ -280,11 +287,7 @@ test('Assigned Tester uses current point identities and combines with a status f
   testers.value = 'tester-a';
   testers.onchange();
   assert.match($('rtCount').textContent, /Showing 2 of 60/);
-  $('rtFilter-round1').onclick();
-  $('rtFilterOptions-round1').querySelectorAll('[data-outcome]').forEach(input => {
-    input.checked = input.value === 'Passed';
-  });
-  $('rtFilterApply-round1').onclick();
+  selectOutcomes($, 'round1', ['Passed']);
   assert.match($('rtCount').textContent, /Showing 2 of 60/);
   assert.equal(calls.length, requestCount);
   await exportButtons.find(button => button.dataset.format === 'xlsx' && button.dataset.subset === 'filtered').onclick();
@@ -321,37 +324,32 @@ test('UI editing, persistence errors retain drafts, round 3 preservation and ref
   assert.doesNotMatch($('rtRows').textContent, /环境/);
 });
 
-test('ADO runs are explicitly associated, changed and removed per stage', async () => {
-  const { $, load, contexts, calls } = ui();
-  contexts.get('one').roundRuns = { round1: null };
+test('Sync dialog defaults, scoped snapshots, round visibility and no historical retrieval', async () => {
+  const app = ui(), { $, load, contexts, calls } = app;
   await load();
   assert.equal(calls.some(([path]) => path.endsWith('/runs')), false);
-
-  await $('rtManageRuns').onclick();
-  assert.equal($('rtRunChoices').children[0].value, '20');
-  assert.equal($('rtRun-round1').value, '');
-  await $('rtRunSave').onclick();
-  assert.equal(calls.some(([, options]) => options.method === 'PUT'), false);
-
-  await $('rtManageRuns').onclick();
-  $('rtRun-round2').value = 'wrong';
-  await $('rtRunSave').onclick();
-  assert.match($('rtRunStatus').textContent, /positive ADO run ID/);
-  assert.equal($('rtRunDialog').open, true);
-  $('rtRun-round2').value = '20';
-  $('rtRun-round3').value = '20';
-  $('rtRun-single').value = '20';
-  $('rtRun-manual').value = '20';
-  await $('rtRunSave').onclick();
-  assert.deepEqual(contexts.get('one').roundRuns, { round1: null, round2: 20, round3: 20, single: 20, manual: 20 });
-  assert.equal($('rtRoundCounts').children[1].children[1].textContent, '30');
-  assert.match($('rtRows').textContent, /Passed/);
-
-  await $('rtManageRuns').onclick();
-  $('rtRun-round2').value = '';
-  await $('rtRunSave').onclick();
-  assert.equal(contexts.get('one').roundRuns.round2, null);
-  assert.equal(contexts.get('one').roundRuns.round3, 20);
+  assert.equal($('rtManageRuns'), undefined);
+  const originalRespond = app.currentRespond();
+  app.respond(async (path, options) => {
+    if (!path.endsWith('/sync')) return originalRespond(path, options);
+    const payload = JSON.parse(options.body);
+    assert.equal(payload.planId, 2); assert.equal(payload.suiteId, 3);
+    assert.equal(payload.policy, 'empty');
+    const old = structuredClone(contexts.get('one'));
+    old.records['1:1:7'].snapshots[payload.destination] = { source: 'ADO', outcome: 'Timeout' };
+    old.showRound3 = payload.destination === 'round3'; old.revision++;
+    contexts.set('one', old);
+    return { context: old, summary: { records: 60, eligible: 1, unexecuted: 59 } };
+  });
+  $('rtSync').onclick(); assert.equal($('rtSyncDestination').value, 'round1');
+  assert.equal($('rtSyncEmpty').checked, true);
+  $('rtSyncDestination').value = 'round3'; await $('rtSyncSave').onclick();
+  assert.equal($('rtRound3').checked, true);
+  assert.equal($('rtRoundCounts').children[2].children[3].textContent, '1');
+  assert.match($('rtSyncStatus').textContent, /Synchronization completed/);
+  assert.match($('rtRows').textContent, /Timeout/);
+  assert.equal(contexts.get('one').records['1:1:7'].snapshots.round1.executions[0].outcome, 'Failed');
+  await $('rtRefresh').onclick(); assert.match($('rtRows').textContent, /Timeout/);
 });
 
 test('refresh uses the server revision and suspends a hidden Round 3 filter and sort', async () => {
@@ -360,15 +358,11 @@ test('refresh uses the server revision and suspends a hidden Round 3 filter and 
   const saved = contexts.get('one');
   saved.revision = 2;
   saved.showRound3 = true;
-  saved.roundRuns = { round1: 10, round3: 20 };
+  for (const record of Object.values(saved.records)) record.snapshots.round3 = record.snapshots.round1;
   await $('rtRefresh').onclick();
   assert.equal($('rtRound3').checked, true);
   header('round3')[0].onclick();
-  $('rtFilter-round3').onclick();
-  $('rtFilterOptions-round3').querySelectorAll('[data-outcome]').forEach(input => {
-    input.checked = input.value === 'Passed';
-  });
-  $('rtFilterApply-round3').onclick();
+  selectOutcomes($, 'round3', ['Passed']);
   assert.match($('rtCount').textContent, /Showing 30 of 60/);
   $('rtRound3').checked = false;
   await $('rtRound3').onchange();
@@ -390,7 +384,7 @@ test('a cell dropdown saves only its point and stage and reverts if a save fails
   assert.equal(firstRound().value, 'Blocked');
   assert.equal(cell(0, 'round2').children[0].value, '');
   assert.equal(cell(1, 'round1').children[0].value, '');
-  assert.equal($('rtFilter-round1').textContent, 'All statuses');
+  assert.equal($('rtFilter-round1').children[0].selected, true);
   assert.deepEqual(contexts.get('one').records['1:1:7'].overrides, { round1: 'Blocked' });
 
   const originalRespond = app.currentRespond();
@@ -484,6 +478,137 @@ test('multiple saved cycles require explicit selection through buttons, not a co
   await $('rtCycleList').children[1].onclick();
   assert.match($('rtScopeText').textContent, /Cycle: Cycle 2/);
   assert.equal($('rtRows').children.length, 20);
+});
+
+function csvFile(name, content) {
+  const bytes = new TextEncoder().encode(content);
+  return { name, size: bytes.length, arrayBuffer: async () => bytes.buffer };
+}
+
+function mockAcquisition(app) {
+  const original = app.currentRespond();
+  app.respond(async (path, options) => {
+    if (!path.includes('/csv/')) return original(path, options);
+    const data = JSON.parse(options.body), context = structuredClone(app.contexts.get('one'));
+    if (data.content.includes('malformed')) return { error: 'Malformed CSV' };
+    const outcomes = data.filename === 'first.csv' ? [[1, 'Passed'], [2, 'Timeout']]
+      : data.filename === 'Sample_SecondRound.csv' ? [[1, 'Failed']] : [[2, 'Failed'], [3, 'Blocked']];
+    let eligible = 0, preserved = 0;
+    const preview = outcomes.map(([id, outcome]) => {
+      const key = `${id}:1:7`, saved = context.records[key]?.snapshots?.[data.destination];
+      const status = saved && data.policy === 'empty' ? 'Existing result conflict' : 'Matched';
+      if (status === 'Matched') {
+        eligible++;
+        if (path.endsWith('/log')) {
+          context.records[key] ||= { snapshots: {} };
+          context.records[key].snapshots[data.destination] = { source: 'CSV', outcome };
+        }
+      } else preserved++;
+      return { id, key, outcome, date: '', issues: [], status };
+    });
+    const validation = { preview, summary: { records: outcomes.length, eligible, preserved, matched: outcomes.length } };
+    if (path.endsWith('/log')) {
+      context.revision++; app.contexts.set('one', context); validation.context = context;
+    }
+    return validation;
+  });
+}
+
+test('multi-file staging keeps independent policy/destination, logs one file, keeps dialog open and revalidates remaining files', async () => {
+  const app = ui(), { $, load, contexts, calls } = app;
+  contexts.get('one').records = {};
+  mockAcquisition(app); await load();
+  $('rtImport').onclick();
+  $('rtCsvFiles').files = [csvFile('first.csv', '1,Passed\n2,Timeout'),
+    csvFile('next.csv', '2,Failed\n3,Blocked'), csvFile('bad.csv', 'malformed')];
+  await $('rtCsvFiles').onchange();
+  assert.equal($('rtImportDialog').open, true);
+  assert.equal($('rtCsvList').children.length, 3);
+  assert.match($('rtCsvList').children[2].textContent, /Error/);
+  assert.equal(calls.filter(([path]) => path.endsWith('/log')).length, 0);
+  assert.equal($('rtCsvDestination').value, 'round1');
+  assert.equal($('rtCsvPolicy').value, 'empty');
+  $('rtCsvList').children[1].children[0].onclick();
+  $('rtCsvDestination').value = 'manual'; await $('rtCsvDestination').onchange();
+  $('rtCsvPolicy').value = 'overwrite'; await $('rtCsvPolicy').onchange();
+  $('rtCsvList').children[0].children[0].onclick();
+  assert.equal($('rtCsvDestination').value, 'round1');
+  assert.equal($('rtCsvPolicy').value, 'empty');
+  await $('rtCsvLog').onclick();
+  assert.equal(calls.filter(([path]) => path.endsWith('/log')).length, 1);
+  assert.equal(contexts.get('one').records['1:1:7'].snapshots.round1.outcome, 'Passed');
+  assert.equal(contexts.get('one').records['2:1:7'].snapshots.round1.outcome, 'Timeout');
+  assert.equal(contexts.get('one').records['3:1:7'], undefined);
+  assert.equal($('rtImportDialog').open, true);
+  assert.equal($('rtCsvList').children.length, 3);
+  assert.match($('rtCsvList').children[0].textContent, /Logged/);
+  assert.equal($('rtCsvLog').disabled, true);
+  await $('rtCsvLog').onclick();
+  assert.equal(calls.filter(([path]) => path.endsWith('/log')).length, 1);
+  $('rtCsvList').children[1].children[0].onclick();
+  assert.equal($('rtCsvDestination').value, 'manual');
+  assert.equal($('rtCsvPolicy').value, 'overwrite');
+  $('rtCsvDestination').value = 'round1'; await $('rtCsvDestination').onchange();
+  $('rtCsvPolicy').value = 'empty'; await $('rtCsvPolicy').onchange();
+  assert.match($('rtCsvSummary').textContent, /Existing results preserved: 1/);
+  await $('rtCsvLog').onclick();
+  assert.equal(contexts.get('one').records['2:1:7'].snapshots.round1.outcome, 'Timeout');
+  assert.equal(contexts.get('one').records['3:1:7'].snapshots.round1.outcome, 'Blocked');
+  await $('rtCsvDrop').listeners.drop({ preventDefault() {}, dataTransfer: {
+    files: [csvFile('Sample_SecondRound.csv', '1,Failed')] } });
+  assert.equal($('rtCsvList').children.length, 4);
+  $('rtCsvList').children[3].children[0].onclick();
+  assert.equal($('rtCsvDestination').value, 'round2');
+  await $('rtCsvLog').onclick();
+  assert.equal(contexts.get('one').records['1:1:7'].snapshots.round1.outcome, 'Passed');
+  assert.equal(contexts.get('one').records['1:1:7'].snapshots.round2.outcome, 'Failed');
+  $('rtCsvList').children[2].children[1].onclick();
+  assert.equal($('rtCsvList').children.length, 3);
+  await $('rtRefresh').onclick();
+  assert.match($('rtRows').textContent, /CSV snapshot/);
+});
+
+test('individual logging failure remains retryable, concurrent submissions and suite changes are blocked', async () => {
+  const app = ui(), { $, load, calls } = app;
+  app.contexts.get('one').records = {}; mockAcquisition(app);
+  await load(); $('rtImport').onclick();
+  $('rtCsvFiles').files = [csvFile('first.csv', '1,Passed')]; await $('rtCsvFiles').onchange();
+  const original = app.currentRespond();
+  app.respond(async (path, options) => path.endsWith('/log') ? { error: 'Disk unavailable' } : original(path, options));
+  await $('rtCsvLog').onclick();
+  assert.equal($('rtImportDialog').open, true);
+  assert.match($('rtCsvStatus').textContent, /Logging failed: Disk unavailable/);
+  assert.equal($('rtCsvLog').disabled, false);
+  let release;
+  app.respond(async (path, options) => path.endsWith('/log')
+    ? new Promise(resolve => { release = async () => resolve(await original(path, options)); }) : original(path, options));
+  const pending = $('rtCsvLog').onclick();
+  assert.equal($('rtCsvLog').disabled, true);
+  assert.equal($('rtSuiteUrl').disabled, true);
+  assert.equal($('rtManageCycles').disabled, true);
+  await $('rtCsvLog').onclick();
+  const before = calls.length;
+  await load(4);
+  assert.equal(calls.length, before);
+  await release(); await pending;
+  assert.equal(calls.filter(([path]) => path.endsWith('/log')).length, 2);
+  assert.match($('rtCsvList').textContent, /Logged/);
+});
+
+test('inline outcome multi-selects, no tester column, all rows and local explicit Not Executed editing', async () => {
+  const { $, load } = ui();
+  await load();
+  assert.equal($('rtHeaders').children[0].children.some(cell => cell.dataset.key === 'tester'), false);
+  assert.equal($('rtFilter-round1').tag, 'select');
+  assert.equal($('rtFilter-round1').multiple, true);
+  selectOutcomes($, 'round1', ['Passed', 'Failed']);
+  assert.match($('rtCount').textContent, /Showing 60 of 60/);
+  selectOutcomes($, 'round1', ['']);
+  $('rtSize').value = '0'; $('rtSize').onchange();
+  assert.equal($('rtRows').children.length, 60);
+  const cell = $('rtRows').children[0].children.find(cell => cell.dataset.key === 'manual').children[0];
+  cell.value = 'Not Executed'; await cell.onchange();
+  assert.equal($('rtRows').children[0].children.find(cell => cell.dataset.key === 'manual').children[0].value, 'Not Executed');
 });
 
 for (const count of [100, 500, 1000, 5000]) test(`local table performance at ${count} cases without network`, () => {

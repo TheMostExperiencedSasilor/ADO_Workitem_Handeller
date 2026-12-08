@@ -9,6 +9,8 @@ from services.ado_session import NOT_CONNECTED_MESSAGE, get_ado_client
 from services.regression_tracker import (PersistenceError, RevisionConflict, TrackerReader,
                                          TrackerStore, project_scope, validated_document)
 from services.regression_tracker_export import make_export
+from services.regression_results import (apply_updates, check_revision, check_scope, parse_csv,
+                                        point_records, validate_records)
 from services.test_case_browser import positive_id
 
 regression_tracker_bp = Blueprint("regression_tracker", __name__, url_prefix="/api/result-tracker")
@@ -119,11 +121,13 @@ def save_context(client, store, scope, context_id):
         raise ValueError("A saved tracker revision is required.")
     if revision != old["revision"]:
         raise RevisionConflict("This tracker changed in another tab. Refresh before saving; your draft has not been saved.")
-    reader = TrackerReader(client)
-    changed_runs = {run_id for stage, run_id in document["roundRuns"].items()
-                    if run_id is not None and run_id != old["roundRuns"].get(stage)}
-    for run_id in sorted(changed_runs):
-        reader.run(run_id, old["planId"])
+    if document["roundRuns"] != old["roundRuns"]:
+        raise ValueError("Historical run associations are deprecated and cannot be changed.")
+    document.update(suiteKeys=old.get("suiteKeys"), legacyMigrated=old.get("legacyMigrated", False),
+                    migrationWarnings=old.get("migrationWarnings", []))
+    for key, record in old["records"].items():
+        if record.get("snapshots"):
+            document["records"].setdefault(key, {})["snapshots"] = record["snapshots"]
     return jsonify(store.save(scope, context_id, revision, document))
 
 
@@ -131,23 +135,58 @@ def save_context(client, store, scope, context_id):
 @guarded
 def tracker_data(client, store, scope, context_id):
     context = store.get(scope, context_id)
-    return jsonify(context=context, **TrackerReader(client).dataset(context))
+    reader = TrackerReader(client)
+    data = reader.dataset(context)
+    changed = not context.get("legacyMigrated") or context.get("suiteKeys") != [row["key"] for row in data["rows"]]
+    if changed:
+        reader.migrate(context, data["rows"], data["warnings"])
+        context["suiteKeys"] = [row["key"] for row in data["rows"]]
+        context = store.save(scope, context_id, context["revision"], context)
+    data["warnings"] = list(dict.fromkeys(data["warnings"] + context.get("migrationWarnings", [])))
+    return jsonify(context=context, **data)
 
-@regression_tracker_bp.get("/contexts/<context_id>/runs")
+
+@regression_tracker_bp.post("/contexts/<context_id>/sync")
 @guarded
-def available_runs(client, store, scope, context_id):
-    context = store.get(scope, context_id)
-    runs = TrackerReader(client).runs(context["planId"])
-    return jsonify(runs=sorted(runs, key=lambda run: (
-        run["completedDate"] or run["startedDate"], run["id"]), reverse=True))
+def sync_results(client, store, scope, context_id):
+    context, data = store.get(scope, context_id), payload()
+    destination = check_scope(context, data, sync=True)
+    check_revision(context, data)
+    points = TrackerReader(client).points(context["planId"], context["suiteId"])
+    validation, updates = validate_records(point_records(points), context, destination, data["policy"], sync=True)
+    saved = store.save(scope, context_id, context["revision"], apply_updates(context, updates, destination, "ADO"))
+    warnings = [f"Test case {item['id']} ({item.get('key')}): {'; '.join(item['issues'])}"
+                for item in validation["preview"] if item.get("issues")]
+    return jsonify(context=saved, summary=validation["summary"], destination=destination, warnings=warnings)
+
+
+@regression_tracker_bp.post("/contexts/<context_id>/csv/<action>")
+@guarded
+def csv_results(client, store, scope, context_id, action):
+    if action not in {"preview", "log"}:
+        raise ValueError("Choose CSV preview or log.")
+    context, data = store.get(scope, context_id), payload()
+    destination = check_scope(context, data)
+    if action == "log":
+        check_revision(context, data)
+    filename = data.get("filename")
+    if not isinstance(filename, str) or not filename.strip() or len(filename) > 255:
+        raise ValueError("Provide the CSV filename (at most 255 characters).")
+    validation, updates = validate_records(parse_csv(data.get("content")), context, destination, data["policy"])
+    if action == "log":
+        validation["context"] = store.save(
+            scope, context_id, context["revision"], apply_updates(context, updates, destination, "CSV", filename))
+    return jsonify(**validation, destination=destination)
 
 
 @regression_tracker_bp.get("/contexts/<context_id>/executions/<int:run_id>/<int:result_id>")
 @guarded
 def execution_detail(client, store, scope, context_id, run_id, result_id):
     context = store.get(scope, context_id)
-    if run_id not in context["roundRuns"].values():
-        raise ValueError("Execution run is not associated with this tracker.")
+    if not any(item["runId"] == run_id and item["resultId"] == result_id
+               for record in context["records"].values() for snapshot in record.get("snapshots", {}).values()
+               for item in snapshot.get("executions", [])):
+        raise ValueError("Execution is not part of a saved tracker snapshot.")
     return jsonify(TrackerReader(client).detail(positive_id(run_id), positive_id(result_id)))
 
 

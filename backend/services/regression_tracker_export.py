@@ -16,7 +16,7 @@ COLUMNS = [("id", "ID"), ("title", "Title"), ("script", "Automation Script Name"
            ("round3", "3rd Round Result"), ("single", "Single Run"), ("manual", "Manual Run"),
            ("comments", "Comments"), ("solution", "Solution"), ("defects", "Defect")]
 COLORS = {"Passed": "E2F0D9", "Failed": "FCE4D6", "Blocked": "FFF2CC",
-          "Not Executed": "E7E6E6", "In Progress": "DDEBF7"}
+          "Timeout": "FFF2CC", "Not Executed": "E7E6E6", "In Progress": "DDEBF7"}
 
 
 def spreadsheet_safe(value):

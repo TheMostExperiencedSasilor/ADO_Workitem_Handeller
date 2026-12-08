@@ -17,8 +17,10 @@
     </div>
     <div class="rt-controls">
       <button id="rtRefresh" type="button" disabled>Refresh</button>
-      <button id="rtManageRuns" type="button" disabled>Associate ADO Runs</button>
+      <button id="rtSync" type="button" disabled>Sync from ADO</button>
+      <button id="rtImport" type="button" disabled>Import CSV Results</button>
       <label class="rt-checkbox"><input id="rtRound3" type="checkbox" disabled>Show Round 3</label>
+      <div id="rtTesterFilter" class="rt-tester-filter"></div>
       <button id="rtClear" type="button" class="secondary-button">Clear Filters</button>
       <details id="rtExportMenu" class="rt-export">
         <summary class="secondary-button">Export</summary>
@@ -32,7 +34,6 @@
     <p id="rtStatus" class="mini-status" role="status" aria-live="polite">Paste a Test Plan URL to load its suite using your ADO setup.</p>
     <details id="rtWarnings" hidden><summary>Mapping information</summary><ul id="rtWarningList"></ul></details>
     <p id="rtCount" class="mini-status"></p>
-    <div id="rtTesterFilter" class="rt-tester-filter"></div>
     <section class="rt-round-summary" aria-labelledby="rtRoundSummaryHeading">
       <div><h3 id="rtRoundSummaryHeading">Outcome counts by round</h3>
         <p class="mini-status">Counts cover all test points/configurations, regardless of filters or pagination.</p></div>
@@ -49,7 +50,7 @@
     </div>
     <div class="tc-history-pagination">
       <label>Results per page<select id="rtSize">${[10, 20, 30, 50, 100].map(size =>
-        `<option${size === 20 ? ' selected' : ''}>${size}</option>`).join('')}</select></label>
+        `<option${size === 20 ? ' selected' : ''}>${size}</option>`).join('')}<option value="0">All</option></select></label>
       <button id="rtFirst" type="button" class="secondary-button">First</button>
       <button id="rtPrev" type="button" class="secondary-button">Previous</button>
       <span id="rtPageInfo"></span>
@@ -68,19 +69,48 @@
       <p id="rtExecutionStatus" role="status" aria-live="polite"></p>
       <div class="rt-controls"><button id="rtExecutionClose" type="button" class="secondary-button">Close</button></div>
     </dialog>
-    <dialog id="rtRunDialog" class="rt-dialog" aria-labelledby="rtRunHeading">
-      <h3 id="rtRunHeading">Associate ADO Runs</h3>
-      <p class="mini-status">Select a run for each stage or enter its ADO run ID. A blank field leaves the stage unassigned.</p>
-      <datalist id="rtRunChoices"></datalist>
-      <div class="rt-controls rt-run-fields">
-        ${M.columns.filter(([key]) => M.stages.includes(key)).map(([key, label]) =>
-          `<label>${label}<input id="rtRun-${key}" type="text" inputmode="numeric" maxlength="10" list="rtRunChoices"></label>`).join('')}
-      </div>
-      <p id="rtRunStatus" class="mini-status" role="status" aria-live="polite"></p>
+    <dialog id="rtSyncDialog" class="rt-dialog" aria-labelledby="rtSyncHeading">
+      <h3 id="rtSyncHeading">Sync from ADO</h3>
+      <p>Synchronize currently logged ADO results into the selected regression round.</p>
+      <label>Destination<select id="rtSyncDestination">
+        <option value="round1">1st Round Results</option><option value="round2">2nd Round Results</option>
+        <option value="round3">3rd Round Results</option></select></label>
+      <fieldset><legend>Existing results</legend>
+        <label class="rt-checkbox"><input id="rtSyncEmpty" type="radio" name="rtSyncPolicy" checked>Only populate empty cells</label>
+        <label class="rt-checkbox"><input id="rtSyncOverwrite" type="radio" name="rtSyncPolicy">Overwrite existing results</label>
+      </fieldset>
+      <p id="rtSyncStatus" class="rt-acquisition-summary" role="status" aria-live="polite"></p>
       <div class="rt-controls">
-        <button id="rtRunSave" type="button">Save associations</button>
-        <button id="rtRunClose" type="button" class="secondary-button">Cancel</button>
+        <button id="rtSyncClose" type="button" class="secondary-button">Cancel</button>
+        <button id="rtSyncSave" type="button">Sync Results</button>
       </div>
+    </dialog>
+    <dialog id="rtImportDialog" class="rt-dialog rt-import-dialog" aria-labelledby="rtImportHeading">
+      <h3 id="rtImportHeading">Import CSV Results</h3>
+      <div id="rtCsvDrop" class="rt-csv-drop">Drag and drop CSV files here
+        <button id="rtCsvBrowse" type="button" class="secondary-button">Browse Files</button>
+        <input id="rtCsvFiles" type="file" accept=".csv,text/csv" multiple hidden>
+      </div>
+      <h4>Uploaded files</h4><div id="rtCsvList" class="rt-csv-list"></div>
+      <p id="rtCsvSelected"></p>
+      <div class="rt-controls">
+        <label>Destination<select id="rtCsvDestination">
+          <option value="round1">1st Round Results</option><option value="round2">2nd Round Results</option>
+          <option value="round3">3rd Round Results</option><option value="single">Single Run</option>
+          <option value="manual">Manual Run</option></select></label>
+        <label>Existing results<select id="rtCsvPolicy"><option value="empty">Only populate empty cells</option>
+          <option value="overwrite">Overwrite existing results</option></select></label>
+      </div>
+      <p id="rtCsvStatus" class="rt-acquisition-summary" role="status" aria-live="polite"></p>
+      <h4>Validation Summary</h4><p id="rtCsvSummary" class="rt-acquisition-summary"></p>
+      <label>Preview filter<select id="rtCsvFilter">
+        ${['All', 'Matched', 'Unmatched', 'Invalid', 'Duplicate', 'Conflicting duplicate',
+          'Ambiguous configuration', 'Existing result conflict'].map(value => `<option>${value}</option>`).join('')}
+      </select></label>
+      <div class="rt-csv-preview"><table><thead><tr><th>Test Case ID</th><th>Result</th>
+        <th>Execution Time</th><th>Match Status / Validation</th></tr></thead><tbody id="rtCsvRows"></tbody></table></div>
+      <div class="rt-controls"><button id="rtCsvClose" type="button" class="secondary-button">Close</button>
+        <button id="rtCsvLog" type="button" disabled>Log Results</button></div>
     </dialog>
     <dialog id="rtNewDialog" class="rt-dialog"><h3>Regression cycles</h3>
       <div id="rtCycleList" class="rt-cycle-list"></div>
@@ -96,6 +126,7 @@
   let editingBusy = false;
   let outcomeEditors = [];
   let suiteScope = null, cycles = [], requestedUrl = '';
+  let csvFiles = [], selectedFile = null, csvButtons = [], previewSource = null, previewFilter = null;
   const exportButtons = [...panel.querySelectorAll('[data-format]')];
   function node(tag, text, className) {
     const element = document.createElement(tag);
@@ -122,9 +153,13 @@
     $('rtLoadSuiteButton').disabled = saving || (busy && $('rtSuiteUrl').value.trim() === requestedUrl);
     $('rtManageCycles').disabled = !suiteScope || busy || saving || urlChanged();
     $('rtRefresh').disabled = !context || busy || saving || urlChanged();
-    $('rtManageRuns').disabled = !context || busy || saving || urlChanged();
-    $('rtRunSave').disabled = $('rtRunClose').disabled = saving;
-    M.stages.forEach(stage => { $('rtRun-' + stage).disabled = saving; });
+    $('rtSync').disabled = $('rtImport').disabled = !loaded || busy || saving || urlChanged();
+    for (const id of ['rtSyncSave', 'rtSyncClose', 'rtSyncDestination', 'rtSyncEmpty', 'rtSyncOverwrite',
+      'rtCsvClose', 'rtCsvBrowse', 'rtCsvFiles']) $(id).disabled = saving;
+    for (const id of ['rtCsvDestination', 'rtCsvPolicy']) $(id).disabled = saving || !selectedFile || selectedFile.logged;
+    $('rtCsvLog').disabled = saving || busy || !loaded || urlChanged() || !selectedFile
+      || selectedFile.status !== 'Ready' || !selectedFile.validation?.summary.eligible || selectedFile.logged;
+    for (const button of csvButtons) button.disabled = saving;
     $('rtRound3').disabled = !context || busy || saving || urlChanged();
     $('rtEditClose').disabled = saving || editingBusy;
     $('rtExecutionClose').disabled = saving;
@@ -140,7 +175,8 @@
   function reset() {
     generation++; context = null; adoRows = []; normalized = []; filtered = []; loaded = false; busy = false; page = 1;
     filters = {}; sort = null; detailGeneration++;
-    for (const id of ['rtEditDialog', 'rtExecutionDialog', 'rtNewDialog', 'rtRunDialog']) $(id).close();
+    csvFiles = []; selectedFile = null;
+    for (const id of ['rtEditDialog', 'rtExecutionDialog', 'rtNewDialog', 'rtSyncDialog', 'rtImportDialog']) $(id).close();
     $('rtWarnings').hidden = true; loadMappings(); render();
   }
   function renderScope() {
@@ -205,7 +241,7 @@
     if (!context) return;
     busy = true; loaded = false; adoRows = []; normalized = []; filtered = []; render();
     $('rtWarnings').hidden = true;
-    message('rtStatus', 'Loading test cases and retrieving associated execution results...');
+    message('rtStatus', 'Loading test suite metadata and saved snapshots (preserving legacy results on first load)...');
     try {
       const data = await request(`/contexts/${context.id}/data`);
       if (token !== generation) return;
@@ -218,64 +254,172 @@
     finally { if (token === generation) { busy = false; controls(); } }
   }
   $('rtRefresh').onclick = () => refresh();
-  let runDialogVersion = 0;
-  const loadingRunsMessage = 'Loading runs for the selected Test Plan…';
-  $('rtManageRuns').onclick = async () => {
-    const token = generation, dialogVersion = ++runDialogVersion;
-    const dialog = $('rtRunDialog');
-    const choices = $('rtRunChoices');
-    choices.replaceChildren();
-    for (const stage of M.stages) $('rtRun-' + stage).value = context.roundRuns[stage] ?? '';
-    message('rtRunStatus', loadingRunsMessage);
-    dialog.showModal();
+  const destinationLabel = stage => M.columns.find(([key]) => key === stage)[1];
+  function resultSummary(summary) {
+    const groups = [
+      [['records', 'Records / points retrieved'], ['valid', 'Valid'], ['matched', 'Matched']],
+      [['eligible', 'Eligible / updated'], ['preserved', 'Existing results preserved'], ['existingConflicts', 'Existing conflicts']],
+      [['unmatched', 'Unmatched'], ['invalid', 'Invalid'], ['unknown', 'Unknown outcomes']],
+      [['duplicates', 'Duplicates'], ['conflictingDuplicates', 'Conflicting duplicates'], ['ambiguous', 'Ambiguous configurations']],
+      [['unexecuted', 'Unexecuted points skipped'], ['timestampWarnings', 'Timestamp warnings']],
+    ];
+    return groups.map(group => group.map(([key, label]) => `${label}: ${summary[key] || 0}`).join(' | ')).join('\n');
+  }
+  function acquisitionPayload(destination, policy) {
+    return { planId: context.planId, suiteId: context.suiteId, revision: context.revision, destination, policy };
+  }
+  async function acquire(path, payload) {
+    if (saving || busy || !loaded || urlChanged()) throw new Error('Load a cycle and wait for the current operation to finish.');
+    const id = context.id, token = generation;
+    saving = true; controls();
     try {
-      const { runs } = await request(`/contexts/${context.id}/runs`);
-      if (token !== generation || dialogVersion !== runDialogVersion || !dialog.open) return;
-      const options = runs.map(run => {
-        const option = node('option');
-        option.value = String(run.id);
-        option.label = [run.name, run.completedDate || run.startedDate, run.state].filter(Boolean).join(' | ');
-        return option;
-      });
-      choices.replaceChildren(...options);
-      if ($('rtRunStatus').textContent === loadingRunsMessage) {
-        message('rtRunStatus', runs.length ? '' : 'No runs were listed. Enter a known run ID to check it.');
-      }
-    } catch (error) {
-      if (token === generation && dialogVersion === runDialogVersion && dialog.open
-          && $('rtRunStatus').textContent === loadingRunsMessage) {
-        message('rtRunStatus', `${error.message} You can still enter a known run ID.`, true);
-      }
-    }
+      const data = await request(`/contexts/${id}/${path}`, { method: 'POST', body: body(payload) });
+      if (token !== generation || context?.id !== id) throw new Error('Connection changed. Reload the original cycle to check its saved results.');
+      context = { ...data.context, baseUrl: context.baseUrl };
+      loadMappings(); recompute(); renderScope();
+      return data;
+    } finally { saving = false; controls(); }
+  }
+  $('rtSync').onclick = () => {
+    $('rtSyncDestination').value = 'round1';
+    $('rtSyncEmpty').checked = true; $('rtSyncOverwrite').checked = false;
+    message('rtSyncStatus', 'Only the selected round will change. Results are saved locally, not published to ADO.');
+    $('rtSyncDialog').showModal();
   };
-  $('rtRunClose').onclick = () => $('rtRunDialog').close();
-  $('rtRunDialog').addEventListener('cancel', event => { if (saving) event.preventDefault(); });
-  $('rtRunSave').onclick = async () => {
+  $('rtSyncClose').onclick = () => $('rtSyncDialog').close();
+  $('rtSyncSave').onclick = async () => {
     if (saving) return;
-    const roundRuns = {};
-    for (const stage of M.stages) {
-      const value = String($('rtRun-' + stage).value).trim();
-      if (value && (!/^[0-9]{1,10}$/.test(value) || Number(value) < 1 || Number(value) > 2147483647)) {
-        message('rtRunStatus', 'Enter a positive ADO run ID or leave the field blank.', true);
-        $('rtRun-' + stage).focus();
-        return;
-      }
-      roundRuns[stage] = value ? Number(value) : null;
-    }
-    if (M.stages.every(stage => roundRuns[stage] === (context.roundRuns[stage] ?? null))) {
-      $('rtRunDialog').close();
-      return;
-    }
-    message('rtRunStatus', 'Validating and saving run associations…');
-    const token = generation;
+    const token = generation, destination = $('rtSyncDestination').value;
+    message('rtSyncStatus', 'Retrieving current ADO outcomes and saving regression results...');
     try {
-      await save(documentWith({ roundRuns }), false);
-    } catch (error) {
-      if (token === generation) message('rtRunStatus', error.message, true);
-      return;
+      const data = await acquire('sync', acquisitionPayload(destination, $('rtSyncOverwrite').checked ? 'overwrite' : 'empty'));
+      const text = `Synchronization completed.\nDestination: ${destinationLabel(destination)}\n${resultSummary(data.summary)}`
+        + (data.warnings?.length ? '\n' + data.warnings.join('\n') : '');
+      message('rtSyncStatus', text); message('rtStatus', text);
+      await revalidateFiles();
+    } catch (error) { if (token === generation) message('rtSyncStatus', error.message, true); }
+  };
+  for (const id of ['rtSyncDialog', 'rtImportDialog']) {
+    $(id).addEventListener('cancel', event => { if (saving) event.preventDefault(); });
+  }
+  function renderCsv() {
+    $('rtCsvList').replaceChildren(); csvButtons = [];
+    for (const file of csvFiles) {
+      const entry = node('div', null, 'rt-csv-entry');
+      const choose = node('button', `${file.name} | ${file.validation?.summary.records ?? '?'} records | ${file.status}`, 'secondary-button');
+      choose.type = 'button'; choose.disabled = saving;
+      choose.setAttribute('aria-pressed', String(file === selectedFile));
+      choose.onclick = () => { if (saving) return; selectedFile = file; $('rtCsvFilter').value = 'All'; renderCsv(); };
+      const remove = node('button', 'Remove', 'secondary-button');
+      remove.type = 'button'; remove.disabled = saving || file.status === 'Parsing';
+      remove.setAttribute('aria-label', `Remove ${file.name}`);
+      remove.onclick = () => {
+        if (saving || file.status === 'Parsing') return;
+        csvFiles = csvFiles.filter(item => item !== file);
+        if (selectedFile === file) selectedFile = csvFiles[0] || null;
+        renderCsv();
+      };
+      csvButtons.push(choose, remove);
+      entry.append(choose, remove); $('rtCsvList').append(entry);
     }
-    $('rtRunDialog').close();
-    await refresh();
+    $('rtCsvSelected').textContent = selectedFile ? `Selected file: ${selectedFile.name}` : 'Select CSV files to review. Uploading does not log results.';
+    $('rtCsvDestination').value = selectedFile?.destination || 'round1';
+    $('rtCsvPolicy').value = selectedFile?.policy || 'empty';
+    message('rtCsvStatus', selectedFile?.message || '', selectedFile?.error || selectedFile?.status === 'Error');
+    $('rtCsvSummary').textContent = selectedFile?.validation ? resultSummary(selectedFile.validation.summary) : '';
+    const preview = selectedFile?.validation?.preview || null, filter = $('rtCsvFilter').value || 'All';
+    if (previewSource !== preview || previewFilter !== filter) {
+      previewSource = preview; previewFilter = filter;
+      const rows = (preview || []).filter(item => filter === 'All' || item.status === filter);
+      const fragment = document.createDocumentFragment();
+      for (const item of rows) {
+        const row = node('tr');
+        row.append(...[item.id ?? item.rawId, item.outcome ?? item.rawOutcome, item.date || '-',
+          [item.status, ...(item.issues || []), item.timestampWarning].filter(Boolean).join('; ')].map(text => node('td', text)));
+        fragment.append(row);
+      }
+      $('rtCsvRows').replaceChildren(fragment);
+    }
+    controls();
+  }
+  async function validateFile(file) {
+    if (!file.content || file.logged) return;
+    const token = generation, version = file.version = (file.version || 0) + 1;
+    file.status = 'Parsing'; file.message = 'Validating CSV records against the loaded suite...';
+    renderCsv();
+    try {
+      const validation = await request(`/contexts/${context.id}/csv/preview`, { method: 'POST', body: body({
+        ...acquisitionPayload(file.destination, file.policy), filename: file.name, content: file.content,
+      }) });
+      if (token !== generation || version !== file.version || !csvFiles.includes(file)) return;
+      file.validation = validation; file.status = 'Ready'; file.error = false; file.message = 'Review this file, then click Log Results.';
+    } catch (error) {
+      if (token !== generation || version !== file.version) return;
+      file.status = 'Error'; file.message = error.message; file.validation = null;
+    }
+    renderCsv();
+  }
+  async function stageFiles(files) {
+    if (saving || !loaded || urlChanged()) return;
+    const token = generation;
+    const added = [...files].map(file => {
+      const item = { name: file.name, destination: /second[\s_-]*round|round[\s_-]*2/i.test(file.name)
+        ? 'round2' : /third[\s_-]*round|round[\s_-]*3/i.test(file.name) ? 'round3' : 'round1',
+      policy: 'empty', status: 'Parsing', content: null, validation: null, logged: false, message: 'Reading UTF-8 CSV...' };
+      csvFiles.push(item); return { file, item };
+    });
+    selectedFile ||= added[0]?.item || null; renderCsv();
+    await Promise.all(added.map(async ({ file, item }) => {
+      try {
+        if (!/\.csv$/i.test(file.name)) throw new Error('Select a CSV file.');
+        if (file.size > 10 * 1024 * 1024) throw new Error('CSV files must be at most 10 MiB.');
+        item.content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+        if (token !== generation) return;
+        if (!item.content.trim()) throw new Error('CSV contains no data records.');
+        await validateFile(item);
+      } catch (error) {
+        if (token !== generation) return;
+        item.status = 'Error'; item.message = error.message; renderCsv();
+      }
+    }));
+  }
+  async function revalidateFiles() {
+    await Promise.all(csvFiles.filter(file => !file.logged && file.content && file.status !== 'Error').map(validateFile));
+  }
+  $('rtImport').onclick = () => { renderCsv(); $('rtImportDialog').showModal(); };
+  $('rtCsvBrowse').onclick = () => $('rtCsvFiles').click();
+  $('rtCsvFiles').onchange = async () => { await stageFiles($('rtCsvFiles').files); $('rtCsvFiles').value = ''; };
+  $('rtCsvDrop').addEventListener('dragover', event => { event.preventDefault(); });
+  $('rtCsvDrop').addEventListener('drop', event => { event.preventDefault(); return stageFiles(event.dataTransfer.files); });
+  $('rtCsvDestination').onchange = () => {
+    if (!selectedFile || selectedFile.logged || saving) return;
+    selectedFile.destination = $('rtCsvDestination').value; return validateFile(selectedFile);
+  };
+  $('rtCsvPolicy').onchange = () => {
+    if (!selectedFile || selectedFile.logged || saving) return;
+    selectedFile.policy = $('rtCsvPolicy').value; return validateFile(selectedFile);
+  };
+  $('rtCsvFilter').onchange = renderCsv;
+  $('rtCsvClose').onclick = () => $('rtImportDialog').close();
+  $('rtCsvLog').onclick = async () => {
+    const file = selectedFile, token = generation;
+    if (!file || file.logged || file.status !== 'Ready' || saving) return;
+    file.status = 'Logging'; file.error = false; file.message = 'Revalidating and saving this CSV only...'; renderCsv();
+    try {
+      const data = await acquire('csv/log', { ...acquisitionPayload(file.destination, file.policy),
+        filename: file.name, content: file.content });
+      file.validation = data; file.logged = true;
+      const warnings = ['preserved', 'unmatched', 'invalid', 'unknown', 'duplicates', 'ambiguous', 'timestampWarnings'];
+      file.status = warnings.some(key => data.summary[key]) ? 'Logged with warnings' : 'Logged';
+      file.message = `CSV results logged successfully.\nFile: ${file.name}\nDestination: ${destinationLabel(file.destination)}\nResults logged: ${data.summary.eligible} | Existing results preserved: ${data.summary.preserved || 0}`;
+      message('rtStatus', file.message);
+      await revalidateFiles();
+    } catch (error) {
+      if (token !== generation) return;
+      file.status = 'Ready'; file.error = true; file.message = `Logging failed: ${error.message}`;
+      message('rtStatus', file.message, true);
+    }
+    if (token === generation) renderCsv();
   };
   async function save(document, renderAfterSave = true) {
     if (saving || !context) throw new Error('A tracker save is already in progress.');
@@ -366,7 +510,7 @@
   }
   function statusClass(value) {
     return ({ Passed: 'tc-passed', Failed: 'tc-failed', Blocked: 'rt-blocked',
-      'In Progress': 'rt-progress', 'Not Executed': 'rt-neutral' })[value] || 'rt-neutral';
+      Timeout: 'rt-timeout', 'In Progress': 'rt-progress', 'Not Executed': 'rt-neutral' })[value] || 'rt-neutral';
   }
   const headerCells = new Map();
   let visibleColumns = [];
@@ -414,7 +558,7 @@
     const source = node('small', row.sources[stage], 'rt-point');
     source.id = `${select.id}-source`;
     select.setAttribute('aria-describedby', source.id);
-    select.add(new Option(override ? 'Use ADO result' : row[stage], ''));
+    select.add(new Option(override ? 'Use saved snapshot / empty' : row[stage], ''));
     const choices = override && !M.overrideOutcomes.includes(override)
       ? [...M.overrideOutcomes, override] : M.overrideOutcomes;
     for (const value of choices) {
@@ -463,7 +607,7 @@
     renderRoundSummary();
     const columns = M.displayColumns.filter(([key]) => key !== 'round3' || context?.showRound3);
     renderHeaders(columns);
-    const result = M.page(filtered, page, Number($('rtSize').value)); page = result.current;
+    const result = M.page(filtered, page, pageSize()); page = result.current;
     const fragment = document.createDocumentFragment();
     outcomeEditors = [];
     for (const row of result.rows) {
@@ -509,10 +653,11 @@
   }
   function go(value) { page = value; render(); }
   $('rtFirst').onclick = () => go(1); $('rtPrev').onclick = () => go(page - 1);
-  $('rtNext').onclick = () => go(page + 1); $('rtLast').onclick = () => go(Math.ceil(filtered.length / Number($('rtSize').value)));
+  const pageSize = () => Number($('rtSize').value) || Math.max(1, filtered.length);
+  $('rtNext').onclick = () => go(page + 1); $('rtLast').onclick = () => go(Math.ceil(filtered.length / pageSize()));
   $('rtSize').onchange = () => go(1);
   function typedPage() {
-    const value = Number($('rtPage').value), total = Math.ceil(filtered.length / Number($('rtSize').value));
+    const value = Number($('rtPage').value), total = Math.ceil(filtered.length / pageSize());
     if (!Number.isInteger(value) || value < 1 || value > total) { $('rtPageError').textContent = 'Enter an available whole page number.'; return; }
     go(value);
   }
@@ -591,72 +736,24 @@
 
   function outcomeFilter(key, label) {
     const element = node('div', null, 'rt-inline-filter');
-    const trigger = node('button', null, 'rt-outcome-filter');
-    trigger.type = 'button';
-    trigger.id = `rtFilter-${key}`;
-    trigger.setAttribute('aria-label', `Filter ${label}`);
-
-    const dropdown = node('div', null, 'rt-filter-dropdown');
-    dropdown.id = `rtFilterOptions-${key}`;
-    dropdown.setAttribute('popover', 'auto');
-    dropdown.setAttribute('role', 'group');
-    dropdown.setAttribute('aria-label', `${label} outcomes`);
-    trigger.popoverTargetElement = dropdown;
-    const fields = node('div', null, 'rt-filter-options');
-    const actions = node('div', null, 'rt-filter-actions');
-    const apply = node('button', 'Apply');
-    const clear = node('button', 'Clear', 'secondary-button');
-    apply.type = clear.type = 'button';
-    apply.id = `rtFilterApply-${key}`;
-    clear.onclick = () => { delete filters[key]; dropdown.hidePopover(); resort(); };
-    apply.onclick = () => {
-      const choices = [...fields.querySelectorAll('[data-outcome]')];
-      filters[key] = { values: choices.filter(input => input.checked).map(input => input.value) };
-      dropdown.hidePopover(); resort();
+    const select = node('select');
+    select.id = `rtFilter-${key}`;
+    select.multiple = true; select.size = 3;
+    select.setAttribute('aria-label', `Filter ${label}`);
+    select.title = 'Select statuses directly here. Ctrl/Cmd selects multiple; All statuses clears this filter.';
+    select.onchange = () => {
+      const values = [...select.children].filter(option => option.selected).map(option => option.value);
+      if (values.includes('') && (filters[key] || values.length === 1)) delete filters[key];
+      else filters[key] = { values: values.filter(Boolean) };
+      resort();
     };
-    actions.append(apply, clear);
-    dropdown.append(fields, actions);
-    element.append(trigger, dropdown);
-
-    trigger.onclick = () => {
-      const rect = trigger.getBoundingClientRect();
-      const below = window.innerHeight - rect.bottom;
-      const above = rect.top;
-      const openAbove = below < 300 && above > below;
-      dropdown.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 248))}px`;
-      dropdown.style.top = openAbove ? 'auto' : `${rect.bottom + 4}px`;
-      dropdown.style.bottom = openAbove ? `${window.innerHeight - rect.top + 4}px` : 'auto';
-      dropdown.style.maxHeight = `${Math.max(80, (openAbove ? above : below) - 12)}px`;
-
-      const available = [...new Set([...M.outcomes, ...normalized.map(row => row[key]), ...(filters[key]?.values || [])])];
-      const selected = filters[key]?.values || available;
-      fields.replaceChildren();
-      const all = node('input');
-      all.type = 'checkbox';
-      const allLabel = node('label', 'Select all', 'rt-checkbox');
-      allLabel.prepend(all); fields.append(allLabel);
-      const choices = available.map(value => {
-        const checkbox = node('input');
-        checkbox.type = 'checkbox'; checkbox.value = value;
-        checkbox.checked = selected.includes(value); checkbox.dataset.outcome = '1';
-        const option = node('label', value, 'rt-checkbox');
-        option.prepend(checkbox); fields.append(option);
-        return checkbox;
-      });
-      const sync = () => {
-        all.checked = choices.every(input => input.checked);
-        all.indeterminate = !all.checked && choices.some(input => input.checked);
-      };
-      all.onchange = () => { choices.forEach(input => { input.checked = all.checked; }); sync(); };
-      choices.forEach(input => { input.onchange = sync; });
-      sync();
-    };
-
+    element.append(select);
     return { element, update(filter) {
-      const selected = filter?.values;
-      trigger.textContent = !selected ? 'All statuses' : selected.length === 1 ? selected[0] : `${selected.length} selected`;
-      trigger.setAttribute('aria-description', trigger.textContent);
-      trigger.classList.toggle('active', Boolean(selected));
+      const available = [...new Set([...M.outcomes, ...normalized.map(row => row[key]), ...(filters[key]?.values || [])])];
+      const options = [new Option('All statuses', ''), ...available.map(value => new Option(value, value))];
+      for (const option of options) option.selected = filter ? filter.values.includes(option.value) : option.value === '';
+      select.replaceChildren(...options);
+      element.classList.toggle('active', Boolean(filter));
     } };
   }
   function openEdit(row) {
@@ -731,7 +828,7 @@
       };
       item.append(details, choose); $('rtExecutionList').append(item);
     }
-    if (!candidates.length) $('rtExecutionList').append(node('p', 'No execution is uniquely mapped to this test point. Associate a run, or record a local outcome.'));
+    if (!candidates.length) $('rtExecutionList').append(node('p', 'No legacy execution is saved for this point. Sync from ADO, import CSV, or record a local outcome.'));
     if (!$('rtExecutionDialog').open) $('rtExecutionDialog').showModal();
   }
   async function showDetail(candidate) {
