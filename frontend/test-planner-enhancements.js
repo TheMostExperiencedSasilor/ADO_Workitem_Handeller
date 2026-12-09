@@ -121,26 +121,32 @@
 
   const initialize = () => {
     const panel = document.querySelector('#testResultsPlannerPanel');
-    const tableBody = document.querySelector('#plannerRows');
+    const framework = document.querySelector('#plannerPlaylistFramework');
     const generateButton = document.querySelector('#plannerGeneratePlaylistButton');
     const openPreviewButton = document.querySelector('#openPlaylistPreviewButton');
     const exportButton = document.querySelector('#exportPlaylistButton');
     const previewDialog = document.querySelector('#playlistPreviewDialog');
     const previewText = document.querySelector('#playlistPreviewText');
     const previewMeta = document.querySelector('#playlistPreviewMeta');
+    const previewHeading = document.querySelector('#playlistPreviewHeading');
     const readyPanel = document.querySelector('#playlistReadyPanel');
     const readyMessage = document.querySelector('#playlistReadyMessage');
     const progressPanel = document.querySelector('#playlistProgressPanel');
     const progress = document.querySelector('#playlistProgress');
     const progressText = document.querySelector('#playlistProgressText');
     const plannerStatus = document.querySelector('#plannerSuiteStatus');
-    const plannerForm = document.querySelector('#plannerSuiteForm');
-    if (!panel || !tableBody || !generateButton || !openPreviewButton || !exportButton) return false;
+    const validation = document.querySelector('#silk4netPlaylistValidation');
+    const warning = document.querySelector('#silk4netPlaylistWarning');
+    const exclusionsList = document.querySelector('#silk4netPlaylistExclusions');
+    const acknowledgment = document.querySelector('#silk4netPlaylistAcknowledgment');
+    const acceptExclusions = document.querySelector('#silk4netAcceptExclusions');
+    const planner = window.TestPlannerPlaylist;
+    if (!panel || !framework || !generateButton || !openPreviewButton || !exportButton || !planner) return false;
 
-    const rowCatalog = new Map();
-    const selectedIds = new Set();
     let generatedPlaylists = [];
     let currentPreviewIndex = 0;
+    let generation = 0;
+    let playlistStatus = '';
 
     const variantSelect = document.createElement('select');
     variantSelect.id = 'playlistPreviewVariant';
@@ -151,52 +157,48 @@
 
     const setPlannerStatus = (message, error = false) => {
       if (!plannerStatus) return;
+      playlistStatus = message;
       plannerStatus.textContent = message;
       plannerStatus.classList.toggle('error', error);
       plannerStatus.classList.toggle('ok', !error && Boolean(message));
     };
 
-    const scanRenderedRows = () => {
-      [...tableBody.rows].forEach((tr) => {
-        const cells = [...tr.cells];
-        const productArea = tr.querySelector('[data-column="productArea"]');
-        if (!productArea) return;
-        const id = cells[1].textContent.trim();
-        if (!id) return;
-        const checkbox = cells[0].querySelector('input[type="checkbox"]');
-        rowCatalog.set(id, {
-          testCaseId: id,
-          productArea: productArea.textContent.trim(),
-        });
-        if (checkbox?.checked) selectedIds.add(id);
-        else selectedIds.delete(id);
-      });
-    };
-
-    const observer = new MutationObserver(scanRenderedRows);
-    observer.observe(tableBody, { childList: true });
-    scanRenderedRows();
-
-    tableBody.addEventListener('change', (event) => {
-      const checkbox = event.target.closest?.('.planner-case-checkbox');
-      if (!checkbox) return;
-      const row = checkbox.closest('tr');
-      const id = row?.cells?.[1]?.textContent?.trim();
-      if (!id) return;
-      if (checkbox.checked) selectedIds.add(id);
-      else selectedIds.delete(id);
-    }, true);
-
-    plannerForm?.addEventListener('submit', () => {
-      rowCatalog.clear();
-      selectedIds.clear();
+    const resetPlaylist = () => {
+      generation += 1;
       generatedPlaylists = [];
       currentPreviewIndex = 0;
-    }, true);
+      readyPanel.hidden = true;
+      progressPanel.hidden = true;
+      validation.hidden = true;
+      acceptExclusions.checked = false;
+      generateButton.disabled = !planner.hasPlaylistSelection();
+      if (playlistStatus && plannerStatus?.textContent === playlistStatus) setPlannerStatus('');
+    };
+
+    framework.addEventListener('change', resetPlaylist);
+    window.addEventListener('planner-suite-loading', resetPlaylist);
+    window.addEventListener('planner-selection-changed', () => {
+      if (framework.value === 'silk4net') resetPlaylist();
+    });
+
+    const showExclusions = (exclusions, hasValidTests) => {
+      validation.hidden = exclusions.length === 0;
+      if (!exclusions.length) return;
+      if (!hasValidTests) warning.textContent = 'None of the selected test cases have valid Silk4Net script names.';
+      else if (exclusions.length === 1) warning.textContent = '1 selected test case has an invalid Silk4Net script name.';
+      else warning.textContent = `${exclusions.length} selected test cases have invalid Silk4Net script names.`;
+      acknowledgment.hidden = !hasValidTests;
+      exclusionsList.replaceChildren(...exclusions.map(([id, reason]) => {
+        const entry = document.createElement('li');
+        entry.textContent = `Test Case ${id}: ${reason}`;
+        return entry;
+      }));
+    };
 
     const renderPreview = () => {
       const playlist = generatedPlaylists[currentPreviewIndex];
       if (!playlist) return;
+      previewHeading.textContent = framework.value === 'silk4net' ? 'Silk4Net Playlist Preview' : 'UFT Playlist Preview';
       previewText.textContent = playlist.xml;
       previewMeta.textContent = `${playlist.fileName} · ${playlist.total} test(s) · ${playlist.className}`;
       exportButton.textContent = generatedPlaylists.length > 1 ? `Export ${generatedPlaylists.length} Playlists` : 'Export Playlist';
@@ -210,41 +212,58 @@
     generateButton.addEventListener('click', async (event) => {
       event.preventDefault();
       event.stopImmediatePropagation();
-      scanRenderedRows();
-      const selectedRows = [...selectedIds].map((id) => rowCatalog.get(id)).filter(Boolean);
+      const selectedRows = planner.selectedPlaylistRows();
       if (!selectedRows.length) return;
 
+      const request = ++generation;
+      const silk4net = framework.value === 'silk4net';
       generateButton.disabled = true;
       readyPanel.hidden = true;
-      progressPanel.hidden = false;
-      progress.value = 15;
-      progressText.textContent = '15%';
-      setPlannerStatus(`Generating playlist${selectedRows.length === 1 ? '' : 's'} for ${selectedRows.length} selected test case(s)…`);
-      await new Promise((resolve) => requestAnimationFrame(resolve));
+      generatedPlaylists = [];
+      try {
+        if (silk4net) {
+          const { methods, exclusions } = window.Silk4NetPlaylist.validateSelection(selectedRows);
+          showExclusions(exclusions, methods.length > 0);
+          if (!methods.length || (exclusions.length && !acceptExclusions.checked)) return;
+          generatedPlaylists = [window.Silk4NetPlaylist.buildPlaylist(methods)];
+        } else {
+          progressPanel.hidden = false;
+          progress.value = 15;
+          progressText.textContent = '15%';
+          setPlannerStatus(`Generating playlist${selectedRows.length === 1 ? '' : 's'} for ${selectedRows.length} selected test case(s)…`);
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          if (request !== generation) return;
+          generatedPlaylists = buildPlaylistSet(selectedRows);
+          progress.value = 100;
+          progressText.textContent = '100%';
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          if (request !== generation) return;
+        }
 
-      generatedPlaylists = buildPlaylistSet(selectedRows);
-      currentPreviewIndex = 0;
-      progress.value = 100;
-      progressText.textContent = '100%';
-      await new Promise((resolve) => requestAnimationFrame(resolve));
+        variantSelect.replaceChildren();
+        generatedPlaylists.forEach((playlist, index) => {
+          const option = document.createElement('option');
+          option.value = String(index);
+          option.textContent = `${playlist.label} — ${playlist.total} test(s)`;
+          variantSelect.appendChild(option);
+        });
+        variantSelect.hidden = generatedPlaylists.length <= 1;
 
-      variantSelect.replaceChildren();
-      generatedPlaylists.forEach((playlist, index) => {
-        const option = document.createElement('option');
-        option.value = String(index);
-        option.textContent = `${playlist.label} — ${playlist.total} test(s)`;
-        variantSelect.appendChild(option);
-      });
-      variantSelect.hidden = generatedPlaylists.length <= 1;
-
-      const normal = generatedPlaylists.find((playlist) => playlist.kind === 'normal');
-      const sample = generatedPlaylists.find((playlist) => playlist.kind === 'sample');
-      readyMessage.textContent = generatedPlaylists.length === 2
-        ? `2 playlists generated — ${normal?.total || 0} non-sample test(s) and ${sample?.total || 0} sample test(s).`
-        : `${generatedPlaylists[0]?.label || 'UFT'} playlist generated — ${generatedPlaylists[0]?.total || 0} test(s).`;
-      readyPanel.hidden = false;
-      setPlannerStatus(generatedPlaylists.length === 2 ? 'Two UFT playlists generated successfully.' : 'UFT playlist generated successfully.');
-      generateButton.disabled = false;
+        const normal = generatedPlaylists.find((playlist) => playlist.kind === 'normal');
+        const sample = generatedPlaylists.find((playlist) => playlist.kind === 'sample');
+        readyMessage.textContent = generatedPlaylists.length === 2
+          ? `2 playlists generated — ${normal?.total || 0} non-sample test(s) and ${sample?.total || 0} sample test(s).`
+          : `${generatedPlaylists[0]?.label || 'UFT'} playlist generated — ${generatedPlaylists[0]?.total || 0} test(s).`;
+        readyPanel.hidden = false;
+        const frameworkName = silk4net ? 'Silk4Net' : 'UFT';
+        setPlannerStatus(generatedPlaylists.length === 2
+          ? 'Two UFT playlists generated successfully.' : `${frameworkName} playlist generated successfully.`);
+      } catch {
+        progressPanel.hidden = true;
+        setPlannerStatus('Could not generate the playlist.', true);
+      } finally {
+        if (request === generation) generateButton.disabled = !planner.hasPlaylistSelection();
+      }
     }, true);
 
     openPreviewButton.addEventListener('click', (event) => {

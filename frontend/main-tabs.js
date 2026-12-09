@@ -134,6 +134,7 @@
     const scripts = [
       ['test-results-summary.js', 'test-summary-script'],
       ['test-planner.js', 'test-planner-script'],
+      ['silk4net-playlist.js', 'silk4net-playlist-script'],
       ['test-planner-enhancements.js', 'test-planner-enhancements-script'],
       ['test-planner-layout.js', 'test-planner-layout-script'],
     ];

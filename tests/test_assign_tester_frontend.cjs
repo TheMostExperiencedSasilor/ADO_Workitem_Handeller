@@ -54,7 +54,7 @@ async function loadPlanner() {
       dispatchEvent(event) { windowListeners.get(event.type)?.(event); },
     }, navigator: {},
     CustomEvent: class {
-      constructor(type, options) { this.type = type; this.detail = options.detail; }
+      constructor(type, options = {}) { this.type = type; this.detail = options.detail; }
     },
     MutationObserver: class {
       constructor(callback) { this.callback = callback; }

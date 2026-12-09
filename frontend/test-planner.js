@@ -76,7 +76,7 @@
     return 'Active';
   };
 
-  const fieldValueFromFields = (fields, fieldName, exact = false) => {
+  const fieldValueFromFields = (fields, fieldName, exact = false, missingValue = '') => {
     const normalizedName = normalize(fieldName);
     for (const [referenceName, value] of Object.entries(fields || {})) {
       const tail = referenceName.split('.').pop() || referenceName;
@@ -87,11 +87,16 @@
       if (typeof value === 'object') return String(value.displayName || value.name || value.value || '');
       return String(value);
     }
-    return '';
+    return missingValue;
   };
 
   const productAreaFromFields = (fields) => fieldValueFromFields(fields, 'Product Area');
   const automationTestToolFromFields = (fields) => fieldValueFromFields(fields, 'Automation Test Tool');
+  const automationScriptNameFromFields = (fields) =>
+    fieldValueFromFields(fields, 'Automation Script Name', true, null)
+    ?? fieldValueFromFields(fields, 'Script Name', true, null)
+    ?? fieldValueFromFields(fields, 'Automation Script', true, null)
+    ?? fieldValueFromFields(fields, 'Automated Test Name', true);
 
   const buildTestRule = (methodName, className, indent) => {
     const fqn = `${CONFIG.namespace}.${className}.${methodName}`;
@@ -173,7 +178,7 @@
     <div class="test-planner-heading">
       <div>
         <h2>Test Planner</h2>
-        <p>Review Execute-page planning data, select a test subset, and generate a Visual Studio UFT playlist.</p>
+        <p>Review Execute-page planning data, select test cases, and generate a Visual Studio playlist.</p>
       </div>
       <span class="mini-status">Planning workspace</span>
     </div>
@@ -193,7 +198,13 @@
         <button id="plannerSelectModeButton" type="button" class="secondary-button" aria-pressed="false">Select Test Cases</button>
         <button id="plannerSelectAllButton" type="button" class="secondary-button" disabled>Select All</button>
         <button id="plannerUnselectAllButton" type="button" class="secondary-button" disabled>Unselect All</button>
-        <button id="plannerGeneratePlaylistButton" type="button" disabled>Generate UFT Playlist</button>
+        <div class="planner-playlist-controls">
+          <select id="plannerPlaylistFramework" aria-label="Automation framework">
+            <option value="uft">UFT Developer</option>
+            <option value="silk4net">Silk4Net</option>
+          </select>
+          <button id="plannerGeneratePlaylistButton" type="button" disabled>Generate Playlist</button>
+        </div>
         <button id="plannerAssignTesterButton" type="button" class="secondary-button" disabled>
           <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M15 20v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm11 2v6m-3-3h6"/>
@@ -201,6 +212,15 @@
           Assign Tester
         </button>
         <span id="plannerSelectedCount" class="planner-selected-count">0 selected</span>
+      </div>
+
+      <div id="silk4netPlaylistValidation" class="playlist-validation" hidden>
+        <p id="silk4netPlaylistWarning" role="status"></p>
+        <ul id="silk4netPlaylistExclusions"></ul>
+        <label id="silk4netPlaylistAcknowledgment" hidden>
+          <input id="silk4netAcceptExclusions" type="checkbox">
+          Exclude the listed test cases, then select Generate Playlist.
+        </label>
       </div>
 
       <div id="playlistProgressPanel" class="playlist-progress-panel" hidden>
@@ -295,7 +315,7 @@
       <form method="dialog" class="playlist-preview-card">
         <div class="playlist-preview-heading">
           <div>
-            <h3>UFT Playlist Preview</h3>
+            <h3 id="playlistPreviewHeading">UFT Playlist Preview</h3>
             <p id="playlistPreviewMeta" class="mini-status"></p>
           </div>
           <button type="submit" value="cancel" class="secondary-button">Close</button>
@@ -508,6 +528,14 @@
       && toolFilter.matches(categoryValue(row.automationTestTool));
   };
 
+  const pointSelectionKey = (row) => row.testPointId != null
+    ? String(row.testPointId) : `${row.testCaseId}:${row.pointIndex}`;
+  const notifySelectionChanged = () => window.dispatchEvent(new CustomEvent('planner-selection-changed'));
+  const selectedPlaylistRows = () => {
+    const rowsByKey = new Map(state.rows.map((row) => [pointSelectionKey(row), row]));
+    return [...state.selectedIds].map((key) => rowsByKey.get(key)).filter(Boolean);
+  };
+
   const renderRows = () => {
     state.visibleRows = state.rows.filter(rowMatchesFilters);
     const fragment = document.createDocumentFragment();
@@ -515,7 +543,7 @@
     state.visibleRows.forEach((row) => {
       const tr = document.createElement('tr');
       const rowKey = `${row.testCaseId}:${row.testPointId ?? row.pointIndex}`;
-      const pointKey = row.testPointId != null ? String(row.testPointId) : `${row.testCaseId}:${row.pointIndex}`;
+      const pointKey = pointSelectionKey(row);
 
       const selectionCell = document.createElement('td');
       selectionCell.className = 'planner-selection-cell';
@@ -528,6 +556,7 @@
         if (checkbox.checked) state.selectedIds.add(pointKey);
         else state.selectedIds.delete(pointKey);
         renderRows();
+        notifySelectionChanged();
       });
       selectionCell.appendChild(checkbox);
       tr.appendChild(selectionCell);
@@ -616,6 +645,7 @@
           productFamily: fieldValueFromFields(fields, 'Product Family', true),
           productArea: productAreaFromFields(fields),
           automationTestTool: automationTestToolFromFields(fields),
+          automationScriptName: automationScriptNameFromFields(fields),
         });
       }
     }
@@ -659,6 +689,7 @@
     state.generatedPlaylist = '';
     state.generatedMeta = null;
     state.rowHeights.clear();
+    window.dispatchEvent(new CustomEvent('planner-suite-loading'));
     setStatus('Loading test suite and planning fields…');
     const url = elements.url.value.trim();
 
@@ -691,6 +722,7 @@
           testerEmail: point.testerEmail || '',
           testerKnown: point.testerKnown,
           automationTestTool: item.automationTestTool || '',
+          automationScriptName: item.automationScriptName || '',
           pointIndex: index,
         };
       });
@@ -725,19 +757,15 @@
   });
 
   elements.selectAll.addEventListener('click', () => {
-    state.visibleRows.forEach((row) => {
-      const key = row.testPointId != null ? String(row.testPointId) : `${row.testCaseId}:${row.pointIndex}`;
-      state.selectedIds.add(key);
-    });
+    state.visibleRows.forEach((row) => state.selectedIds.add(pointSelectionKey(row)));
     renderRows();
+    notifySelectionChanged();
   });
 
   elements.unselectAll.addEventListener('click', () => {
-    state.visibleRows.forEach((row) => {
-      const key = row.testPointId != null ? String(row.testPointId) : `${row.testCaseId}:${row.pointIndex}`;
-      state.selectedIds.delete(key);
-    });
+    state.visibleRows.forEach((row) => state.selectedIds.delete(pointSelectionKey(row)));
     renderRows();
+    notifySelectionChanged();
   });
 
   const sleepFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
@@ -1160,7 +1188,10 @@
   checkAdoConnection();
   window.setInterval(checkAdoConnection, 5000);
 
-  window.TestPlannerPlaylist = { buildUftPlaylistXml, plannerStatus, isSampleTitle, testMethodName };
+  window.TestPlannerPlaylist = {
+    buildUftPlaylistXml, plannerStatus, isSampleTitle, testMethodName, selectedPlaylistRows,
+    hasPlaylistSelection: () => state.selectedIds.size > 0,
+  };
   window.TestPlannerSuiteContext = () => ({
     planId: state.planId, suiteId: state.suiteId, sessionGeneration: state.sessionGeneration,
   });
