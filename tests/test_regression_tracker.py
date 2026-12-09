@@ -450,11 +450,11 @@ def test_formula_protection_in_both_formats(formula):
         if fmt == "xlsx":
             cell = load_workbook(stream).active.cell(2, 2)
             assert cell.data_type == "s"
-            value = cell.value
+            # XML character references preserve carriage returns, while literal ones normalize to LF.
+            assert cell.value in {"'" + formula, "'" + formula.replace("\r", "\n")}
         else:
             value = list(csv.reader(io.StringIO(stream.getvalue().decode("utf-8-sig"))))[1][1]
-        # XML readers normalize literal carriage returns; CSV preserves them.
-        assert value == "'" + (formula.replace("\r", "\n") if fmt == "xlsx" else formula)
+            assert value == "'" + formula
 
 
 def test_csv_bom_multiline_unicode_column_shape_and_all_rows(api, monkeypatch):

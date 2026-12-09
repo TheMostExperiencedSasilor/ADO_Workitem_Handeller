@@ -21,7 +21,6 @@
     ['single', 'Single Run'], ['manual', 'Manual Run'], ['comments', 'Comments'],
     ['solution', 'Solution'], ['defects', 'Defect'],
   ];
-  const displayColumns = columns;
   const emptyIdentity = '00000000-0000-0000-0000-000000000000';
 
   function normalize(rows, context) {
@@ -128,7 +127,7 @@
     }
     return [...new Set(tokens.map(Number))];
   }
-  const api = { stages, roundStages, editableOutcomes, outcomeOptions, roundOutcomes, outcomes, columns, displayColumns, normalize,
+  const api = { stages, roundStages, editableOutcomes, outcomeOptions, roundOutcomes, outcomes, columns, normalize,
     matches, process, page, roundOutcomeCounts, nextSort, parseDefects };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RegressionTrackerModel = api;

@@ -625,7 +625,7 @@
 
   function render() {
     renderRoundSummary();
-    const columns = M.displayColumns.filter(([key]) => key !== 'round3' || context?.showRound3);
+    const columns = M.columns.filter(([key]) => key !== 'round3' || context?.showRound3);
     renderHeaders(columns);
     const result = M.page(filtered, page, pageSize()); page = result.current;
     const fragment = document.createDocumentFragment();
