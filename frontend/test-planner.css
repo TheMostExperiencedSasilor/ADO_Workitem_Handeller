@@ -36,6 +36,48 @@
   margin-top: 14px;
 }
 
+.planner-playlist-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.planner-playlist-controls select {
+  width: auto;
+  margin: 0;
+}
+
+.playlist-validation {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.playlist-validation p {
+  margin: 0;
+  font-weight: 600;
+}
+
+.playlist-validation ul {
+  max-height: 160px;
+  overflow: auto;
+  margin: 6px 0;
+}
+
+.playlist-validation input {
+  width: auto;
+  margin: 0 4px 0 0;
+}
+
+.playlist-ready-panel[hidden],
+.playlist-validation label[hidden],
+#plannerSuiteStatus:empty {
+  display: none;
+}
+
 .planner-action-row button,
 .planner-table-tools button,
 .playlist-ready-panel button,

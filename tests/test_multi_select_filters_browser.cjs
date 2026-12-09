@@ -211,7 +211,8 @@ test('Planner and Tracker compact filters work with full suite data in Chromium'
     await page.locator('#plannerClearFiltersButton').click();
     await awaitMatch(page, '#plannerFilterStatusText', 'Showing 84 of 84');
     assert.equal(await planner.getByRole('checkbox', { name: 'Select test case 1005', exact: true }).isChecked(), true);
-    await planner.getByRole('button', { name: 'Generate UFT Playlist' }).click();
+    assert.equal(await planner.getByRole('combobox', { name: 'Automation framework' }).inputValue(), 'uft');
+    await planner.getByRole('button', { name: 'Generate Playlist' }).click();
     await planner.getByRole('button', { name: 'Open Preview' }).click();
     const playlist = await planner.locator('#playlistPreviewText').textContent();
     assert.match(playlist, /VSTS1005/);
@@ -316,4 +317,146 @@ test('Planner and Tracker compact filters work with full suite data in Chromium'
     assert.equal(payload('snapshots').round1.outcome, 'Aborted');
     assert.equal(payload('snapshots').round2.outcome, 'Passed');
     assert.deepEqual(errors, []);
+  });
+
+test('Planner generates and downloads Silk4Net XML from the selected work items',
+  { skip: !browserEnabled && 'Enable real-browser tests with RUN_BROWSER_TESTS=1' }, async t => {
+    const { chromium } = require('playwright');
+    const server = await serveFrontend();
+    t.after(() => server.close());
+    const browser = await chromium.launch({ executablePath: process.env.TEST_CHROMIUM_PATH });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1500, height: 1050 } });
+    page.setDefaultTimeout(6000);
+    await page.addInitScript(() => { window.showSaveFilePicker = undefined; });
+    const calls = [];
+    const ids = [32055, 32054, 32056, 32057, 32055];
+    const scriptFields = [
+      { 'Custom.AutomationScriptName': ' VSTS32055 ' },
+      { 'Custom.ScriptName': 'VSTS32054' },
+      { 'Microsoft.VSTS.TCM.AutomatedTestName': 'VSTS32056' },
+      { 'Custom.AutomationScriptName': '', 'Microsoft.VSTS.TCM.AutomatedTestName': 'VSTS32057' },
+    ];
+    const testPoints = ids.map((testCaseId, i) => ({
+      testCaseId, testPointId: 5000 + i, title: `Case ${testCaseId}`, outcome: 'Passed',
+      configuration: `Config ${i}`, tester: '',
+    }));
+    await page.route('**/api/**', async route => {
+      const routePath = new URL(route.request().url()).pathname;
+      calls.push(routePath);
+      const payloads = {
+        '/api/setup/status': { adoConnected: true, sessionGeneration: 7 },
+        '/api/test-plans/read-suite': { planId: 2, suiteId: 3, suiteName: 'Silk4Net Suite', sessionGeneration: 7, testPoints },
+        '/api/work-items/read': { workItems: scriptFields.map((fields, i) => ({
+          id: ids[i], fields: { 'System.Title': `Case ${ids[i]}`, ...fields },
+        })) },
+      };
+      await route.fulfill({ json: payloads[routePath] || { status: 'ok' } });
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.getByRole('tab', { name: 'Test Results', exact: true }).click();
+    await page.locator('#testResultsPlannerTab').click();
+    await page.locator('#plannerTestPlanUrl').fill(suiteUrl);
+    await page.locator('#plannerLoadSuiteButton').click();
+    const planner = page.locator('#testResultsPlannerPanel');
+    const framework = planner.getByRole('combobox', { name: 'Automation framework' });
+    const generate = planner.getByRole('button', { name: 'Generate Playlist', exact: true });
+    const preview = planner.getByRole('button', { name: 'Open Preview' });
+    const acknowledge = planner.getByRole('checkbox', { name: /Exclude the listed test cases/ });
+    const selectCase = id => planner.getByRole('checkbox', { name: `Select test case ${id}`, exact: true });
+    const filter = planner.locator('#plannerFilterTitle');
+    await framework.waitFor();
+    assert.equal(await framework.inputValue(), 'uft');
+    assert.equal(await generate.isDisabled(), true);
+    await planner.getByRole('button', { name: 'Select Test Cases' }).click();
+
+    // All-invalid selections cannot expose a preview.
+    await framework.selectOption('silk4net');
+    await selectCase(32057).check();
+    await generate.click();
+    assert.match(await planner.locator('#silk4netPlaylistWarning').textContent(), /None of the selected test cases/);
+    assert.match(await planner.locator('#silk4netPlaylistExclusions').textContent(), /32057: Automation Script Name is missing/);
+    assert.equal(await acknowledge.isVisible(), false);
+    assert.equal(await preview.isVisible(), false);
+
+    // A filter hides some selected rows. Their selection survives switching frameworks.
+    await selectCase(32055).first().check();
+    await selectCase(32054).check();
+    await selectCase(32056).check();
+    await filter.fill('Case 32055');
+    await awaitMatch(page, '#plannerFilterStatusText', 'Showing 2 of 5');
+    await framework.selectOption('uft');
+    await generate.click();
+    await preview.click();
+    const uftXml = await planner.locator('#playlistPreviewText').textContent();
+    assert.match(uftXml, /Project" Value="AspenHYSYS"/);
+    assert.match(uftXml, /TestCases\.ProductTestCase\.VSTS32057/);
+    await page.keyboard.press('Escape');
+    await framework.selectOption('silk4net');
+    assert.equal(await filter.inputValue(), 'Case 32055');
+    assert.equal(await selectCase(32055).first().isChecked(), true);
+    await awaitMatch(page, '#plannerSelectedCount', '4 selected');
+
+    // Mixed selections require acknowledgment, which expires on selection changes.
+    await generate.click();
+    await generate.click();
+    assert.equal(await preview.isVisible(), false);
+    await acknowledge.check();
+    await selectCase(32055).last().check();
+    await generate.click();
+    assert.equal(await acknowledge.isChecked(), false);
+    assert.equal(await preview.isVisible(), false);
+    await filter.clear();
+    if (process.env.SILK4NET_SCREENSHOT) await planner.screenshot({ path: process.env.SILK4NET_SCREENSHOT });
+    await acknowledge.check();
+    await generate.click();
+    await preview.click();
+    await planner.getByRole('heading', { name: 'Silk4Net Playlist Preview' }).waitFor();
+
+    const xml = await planner.locator('#playlistPreviewText').textContent();
+    const downloadEvent = page.waitForEvent('download');
+    await planner.getByRole('button', { name: 'Export Playlist' }).click();
+    const download = await downloadEvent;
+    assert.equal(download.suggestedFilename(), 'Silk4Net_Playlist.playlist');
+    const downloaded = await fs.readFile(await download.path());
+    assert.equal(new TextDecoder('utf-8', { fatal: true }).decode(downloaded), xml);
+    const reference = await fs.readFile(path.join(__dirname, 'fixtures/Silk4NetPlayListSample.playlist'), 'utf8');
+    const [actual, expected] = await page.evaluate(([actual, expected]) => {
+      const tree = element => [element.tagName, Object.fromEntries([...element.attributes].map(a => [a.name, a.value])),
+        [...element.children].map(tree)];
+      const parser = new DOMParser();
+      return [actual, expected].map(text => tree(parser.parseFromString(text, 'application/xml').documentElement));
+    }, [xml, reference]);
+    assert.deepEqual(actual, expected);
+    assert.equal(calls.filter(prefix => prefix === '/api/test-plans/read-suite').length, 1);
+    assert.equal(calls.filter(prefix => prefix === '/api/work-items/read').length, 1);
+    assert.equal(calls.filter(prefix => prefix.startsWith('/api/test-plans/') && !prefix.endsWith('/read-suite')).length, 0);
+  });
+
+test('Silk4Net generation handles selections of 1, 10, 100, 500 and 1,000 cases',
+  { skip: !browserEnabled && 'Enable real-browser tests with RUN_BROWSER_TESTS=1' }, async t => {
+    const { chromium } = require('playwright');
+    const browser = await chromium.launch({ executablePath: process.env.TEST_CHROMIUM_PATH });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.addScriptTag({ path: path.join(__dirname, '../frontend/silk4net-playlist.js') });
+    for (const count of [1, 10, 100, 500, 1000]) {
+      const result = await page.evaluate(count => {
+        const rows = Array.from({ length: count }, (_, i) => ({
+          testCaseId: i + 1, automationScriptName: `VSTS${i + 1}`,
+        }));
+        const start = performance.now();
+        const { methods } = window.Silk4NetPlaylist.validateSelection([...rows, rows[0]]);
+        const { xml, total } = window.Silk4NetPlaylist.buildPlaylist(methods);
+        const ms = performance.now() - start;
+        const document = new DOMParser().parseFromString(xml, 'application/xml');
+        const names = [...document.querySelectorAll('Property[Name="TestWithNormalizedFullyQualifiedName"]')]
+          .map(test => test.getAttribute('Value'));
+        return { ms, total, names };
+      }, count);
+      assert.equal(result.total, count);
+      assert.deepEqual(result.names, Array.from({ length: count }, (_, i) =>
+        `AHProject.TestCases.ProductTestCase.VSTS${i + 1}`));
+      t.diagnostic(`${count} case(s): ${result.ms.toFixed(1)} ms for validation and generation`);
+    }
   });
