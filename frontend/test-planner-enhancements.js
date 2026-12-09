@@ -159,16 +159,14 @@
     const scanRenderedRows = () => {
       [...tableBody.rows].forEach((tr) => {
         const cells = [...tr.cells];
-        if (cells.length < 6) return;
+        const productArea = tr.querySelector('[data-column="productArea"]');
+        if (!productArea) return;
         const id = cells[1].textContent.trim();
         if (!id) return;
         const checkbox = cells[0].querySelector('input[type="checkbox"]');
         rowCatalog.set(id, {
           testCaseId: id,
-          title: cells[2].textContent.trim(),
-          status: cells[3].textContent.trim(),
-          productArea: cells[4].textContent.trim(),
-          tester: cells[5].textContent.trim() === 'Unassigned' ? '' : cells[5].textContent.trim(),
+          productArea: productArea.textContent.trim(),
         });
         if (checkbox?.checked) selectedIds.add(id);
         else selectedIds.delete(id);

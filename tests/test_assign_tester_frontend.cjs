@@ -78,7 +78,7 @@ async function loadPlanner() {
       return { ok: true, json: async () => data };
     },
   });
-  get('#plannerColumns').children = Array.from({ length: 7 }, () => element('col'));
+  get('#plannerColumns').children = Array.from({ length: 8 }, () => element('col'));
   for (const file of ['multi-select-filter.js', 'app.js', 'test-results-context.js', 'test-planner.js', 'test-result-charts.js', 'test-results-summary.js']) {
     vm.runInContext(fs.readFileSync(`frontend/${file}`, 'utf8'), context);
   }
@@ -138,7 +138,7 @@ test('contradictory fresh GET keeps Summary, Planner and Charts Unassigned; one 
   await pending;
   assert.equal(app.renders() - before, 1);
   assert.equal(app.get('#plannerFilterId').value, '24155');
-  assert.equal(app.get('#plannerRows').children[0].children[5].textContent, 'Unassigned');
+  assert.equal(app.get('#plannerRows').children[0].children[6].textContent, 'Unassigned');
   assert.equal(app.get('#testSuiteRows').children[0].children[3].textContent, 'Unassigned');
   assert.equal(app.get('#testerChart').children[1].children[0].textContent, 'Unassigned');
   assert.equal(app.get('#summaryAttention').children[2].children[0].textContent, '2');
@@ -173,7 +173,7 @@ test('server-confirmed names, not intended names, update both views; retry targe
     counts: { targeted: 2, assigned: 1, alreadyAssigned: 0, failed: 1, unverified: 0 },
   });
   await pending;
-  assert.equal(app.get('#plannerRows').children[0].children[5].textContent, 'Actual server name');
+  assert.equal(app.get('#plannerRows').children[0].children[6].textContent, 'Actual server name');
   assert.equal(app.get('#testSuiteRows').children[0].children[3].textContent, 'Actual server name');
   assert.equal(app.get('#assignTesterRetryButton').hidden, false);
   const retry = app.get('#assignTesterRetryButton').listeners.click();
@@ -191,7 +191,7 @@ test('missing verification data is unknown, not an optimistic assignment', async
     unverified: [{ testPointId: 9000 }, { testPointId: 9001 }],
     counts: { targeted: 2, assigned: 0, alreadyAssigned: 0, failed: 0, unverified: 2 } });
   await pending;
-  assert.equal(app.get('#plannerRows').children[0].children[5].textContent, 'Unknown / unverified');
+  assert.equal(app.get('#plannerRows').children[0].children[6].textContent, 'Unknown / unverified');
   assert.equal(app.get('#testSuiteRows').children[0].children[3].textContent, 'Unknown / unverified');
   assert.match(app.get('#assignTesterResult').textContent, /Unverified: 2/);
 });
@@ -225,7 +225,7 @@ test('changing ADO context during assignment prevents stale results from updatin
     counts: { targeted: 2, assigned: 2, alreadyAssigned: 0, failed: 0, unverified: 0 },
   });
   await pending;
-  assert.equal(app.get('#plannerRows').children[0].children[5].textContent, 'Unassigned');
+  assert.equal(app.get('#plannerRows').children[0].children[6].textContent, 'Unassigned');
   assert.equal(app.get('#testSuiteRows').children[0].children[3].textContent, 'Unassigned');
   assert.equal(app.get('#plannerAssignTesterButton').disabled, true);
 });

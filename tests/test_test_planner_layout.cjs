@@ -39,7 +39,7 @@ test('planner wraps normal text but keeps Test Case IDs and status intact', () =
 });
 
 test('column resize updates colgroup, every real cell and total table width', () => {
-  assert.match(js, /DEFAULT_WIDTHS = \[145, 560, 155, 230, 240, 220\]/);
+  assert.match(js, /DEFAULT_WIDTHS = \[145, 560, 155, 200, 230, 240, 220\]/);
   assert.match(js, /setExactWidth\(cols\[index \+ 1\], width\)/);
   assert.match(js, /querySelectorAll\(`tr > :nth-child\(\$\{position\}\)`\)/);
   assert.match(js, /setExactWidth\(cell, width\)/);

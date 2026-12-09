@@ -24,7 +24,7 @@
     generatedPlaylist: '',
     generatedMeta: null,
     rowHeights: new Map(),
-    columnWidths: [145, 560, 155, 230, 240, 220],
+    columnWidths: [145, 560, 155, 200, 230, 240, 220],
     adoConnected: null,
     assignmentRunning: false,
     loadedSuiteUrl: null,
@@ -76,13 +76,13 @@
     return 'Active';
   };
 
-  const fieldValueFromFields = (fields, fieldName) => {
+  const fieldValueFromFields = (fields, fieldName, exact = false) => {
     const normalizedName = normalize(fieldName);
     for (const [referenceName, value] of Object.entries(fields || {})) {
       const tail = referenceName.split('.').pop() || referenceName;
       const normalizedTail = normalize(tail);
       const normalizedFull = normalize(referenceName);
-      if (normalizedTail !== normalizedName && !normalizedFull.includes(normalizedName)) continue;
+      if (normalizedTail !== normalizedName && (exact || !normalizedFull.includes(normalizedName))) continue;
       if (value == null) return '';
       if (typeof value === 'object') return String(value.displayName || value.name || value.value || '');
       return String(value);
@@ -229,22 +229,24 @@
       <div class="test-suite-table-wrap planner-table-wrap" tabindex="0" role="region" aria-label="Test planner table">
         <table id="plannerTable" class="test-suite-table planner-table">
           <caption>Current Execute-page planning data</caption>
-          <colgroup id="plannerColumns"><col class="planner-selection-col"><col><col><col><col><col><col></colgroup>
+          <colgroup id="plannerColumns"><col class="planner-selection-col"><col><col><col><col><col><col><col></colgroup>
           <thead>
             <tr class="planner-header-row">
               <th class="planner-selection-cell" scope="col" aria-label="Select"></th>
               <th scope="col" data-planner-column="0" data-label="Test Case ID">Test Case ID</th>
               <th scope="col" data-planner-column="1" data-label="Title">Title</th>
               <th scope="col" data-planner-column="2" data-label="Status">Status</th>
-              <th scope="col" data-planner-column="3" data-label="Product Area">Product Area</th>
-              <th scope="col" data-planner-column="4" data-label="Current Tester">Current Tester</th>
-              <th scope="col" data-planner-column="5" data-label="Automation Test Tool">Automation Test Tool</th>
+              <th scope="col" data-planner-column="3" data-label="Product Family">Product Family</th>
+              <th scope="col" data-planner-column="4" data-label="Product Area">Product Area</th>
+              <th scope="col" data-planner-column="5" data-label="Current Tester">Current Tester</th>
+              <th scope="col" data-planner-column="6" data-label="Automation Test Tool">Automation Test Tool</th>
             </tr>
             <tr class="planner-filter-row">
               <th class="planner-selection-cell"></th>
               <th><input id="plannerFilterId" type="search" aria-label="Filter Test Case ID" placeholder="Filter ID"></th>
               <th><input id="plannerFilterTitle" type="search" aria-label="Filter Title" placeholder="Filter title"></th>
               <th><div id="plannerFilterStatusSlot"></div></th>
+              <th><div id="plannerFilterProductFamilySlot"></div></th>
               <th><div id="plannerFilterProductAreaSlot"></div></th>
               <th><div id="plannerFilterTesterSlot"></div></th>
               <th><div id="plannerFilterAutomationTestToolSlot"></div></th>
@@ -366,11 +368,13 @@
     return filter;
   };
   const statusFilter = addFilter('Status', 'Status', 'All statuses');
+  const familyFilter = addFilter('ProductFamily', 'Product Family', 'All product families',
+    'Search product families...', count => `${count} product families selected`);
   const areaFilter = addFilter('ProductArea', 'Product Area', 'All product areas',
     'Search product areas...', count => `${count} product areas selected`);
   const testerFilter = addFilter('Tester', 'Current Tester', 'All testers', 'Search testers...');
   const toolFilter = addFilter('AutomationTestTool', 'Automation Test Tool', 'All tools');
-  const categoricalFilters = [statusFilter, areaFilter, testerFilter, toolFilter];
+  const categoricalFilters = [statusFilter, familyFilter, areaFilter, testerFilter, toolFilter];
   const categoryValue = value => String(value ?? '').trim() ? String(value) : '';
   const testerKey = row => {
     if (row.testerKnown === false) return 'unknown';
@@ -498,6 +502,7 @@
     return includes(row.testCaseId, filters.id.value)
       && includes(row.title, filters.title.value)
       && statusFilter.matches(row.status)
+      && familyFilter.matches(categoryValue(row.productFamily))
       && areaFilter.matches(categoryValue(row.productArea))
       && testerFilter.matches(testerKey(row))
       && toolFilter.matches(categoryValue(row.automationTestTool));
@@ -527,11 +532,19 @@
       selectionCell.appendChild(checkbox);
       tr.appendChild(selectionCell);
 
-      const values = [row.testCaseId, row.title, row.status, row.productArea || '',
-        window.TestSuiteState?.testerLabel(row) || row.tester || 'Unassigned', row.automationTestTool || ''];
-      values.forEach((value, index) => {
+      const values = {
+        id: row.testCaseId,
+        title: row.title,
+        status: row.status,
+        productFamily: categoryValue(row.productFamily) || 'Unspecified',
+        productArea: row.productArea || '',
+        tester: window.TestSuiteState?.testerLabel(row) || row.tester || 'Unassigned',
+        automationTestTool: row.automationTestTool || '',
+      };
+      Object.entries(values).forEach(([key, value]) => {
         const td = document.createElement('td');
-        if (index === 2) {
+        td.dataset.column = key;
+        if (key === 'status') {
           const badge = document.createElement('span');
           badge.className = `planner-status ${row.status.toLowerCase()}`;
           badge.textContent = row.status;
@@ -571,6 +584,7 @@
         .sort((a, b) => a.label.localeCompare(b.label));
     };
     populateStatusFilter();
+    familyFilter.setOptions(optionsFor('productFamily'));
     areaFilter.setOptions(optionsFor('productArea'));
     toolFilter.setOptions(optionsFor('automationTestTool'));
     populateTesterFilter();
@@ -599,6 +613,7 @@
         const fields = item.fields || {};
         byId.set(String(item.id), {
           title: String(fields['System.Title'] || ''),
+          productFamily: fieldValueFromFields(fields, 'Product Family', true),
           productArea: productAreaFromFields(fields),
           automationTestTool: automationTestToolFromFields(fields),
         });
@@ -669,6 +684,7 @@
           configuration: point.configuration || '',
           title: item.title || point.title || 'Title unavailable',
           status: plannerStatus(point.outcome),
+          productFamily: item.productFamily || '',
           productArea: item.productArea || '',
           tester: point.tester || '',
           testerId: point.testerId || null,
@@ -698,7 +714,7 @@
 
   plannerPanel.querySelector('#plannerClearFiltersButton').addEventListener('click', clearFilters);
   plannerPanel.querySelector('#plannerResetSizesButton').addEventListener('click', () => {
-    state.columnWidths = [145, 560, 155, 230, 240, 220];
+    state.columnWidths = [145, 560, 155, 200, 230, 240, 220];
     state.rowHeights.clear();
     renderRows();
   });

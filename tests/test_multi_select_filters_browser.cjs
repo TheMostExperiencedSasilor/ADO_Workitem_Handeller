@@ -53,8 +53,16 @@ const cycle = { id: 'one', planId: 2, suiteId: 3, name: 'Regression Cycle', revi
       ...(second && { round2: { source: 'ADO', outcome: second } }),
       ...(i === 0 && { round3: { source: 'CSV', outcome: 'Blocked' } }) } }];
   })) };
+const families = ['HYSYS Family', 'Heat Transfer Family', 'HYSYS Family', 'HYSYS Family', 'Utility Family', ''];
 const workItems = entries.map(([area, , , , tool], i) => ({
-  id: 1001 + i, fields: { 'System.Title': points[i].title, 'Custom.ProductArea': area, 'Custom.AutomationTestTool': tool }
+  id: 1001 + i,
+  fields: {
+    'System.Title': points[i].title,
+    'Custom.ProductFamilyCode': 'Internal code',
+    'AspenTech.ProductFamily': i === 1 ? { displayName: families[i] } : families[i] ?? 'Utility Family',
+    'Custom.ProductArea': i === 4 ? 'Sample Files_HYSYS' : area,
+    'Custom.AutomationTestTool': tool,
+  },
 }));
 const awaitMatch = (page, selector, literal) => page.waitForFunction(
   ([selector, literal]) => document.querySelector(selector).textContent.includes(literal), [selector, literal]);
@@ -97,6 +105,8 @@ test('Planner and Tracker compact filters work with full suite data in Chromium'
     await awaitMatch(page, '#plannerFilterStatusText', 'Showing 84 of 84');
     const beforePlanner = guardRequests();
     const planner = page.locator('#testResultsPlannerPanel');
+    const family = page.locator('#plannerFilterProductFamily');
+    const familyMenu = page.locator('#plannerFilterProductFamily-menu');
     const product = page.locator('#plannerFilterProductArea');
     const productMenu = page.locator('#plannerFilterProductArea-menu');
     const products = productMenu.locator('.multi-filter-options label');
@@ -105,6 +115,17 @@ test('Planner and Tracker compact filters work with full suite data in Chromium'
     const filterHeight = await planner.locator('.planner-filter-row').evaluate(node => node.getBoundingClientRect().height);
     assert.equal(await product.getAttribute('aria-expanded'), 'false');
     assert.equal(await planner.locator('select[multiple]').count(), 0);
+    assert.deepEqual((await planner.locator('.planner-header-row th').allTextContents()).slice(3, 7),
+      ['Status', 'Product Family', 'Product Area', 'Current Tester']);
+    const familyCells = planner.locator('#plannerRows [data-column="productFamily"]');
+    assert.deepEqual((await familyCells.allTextContents()).slice(0, 6),
+      [...families.slice(0, 5), 'Unspecified']);
+    await family.click();
+    await familyMenu.getByRole('checkbox', { name: 'Unspecified', exact: true }).check();
+    await awaitMatch(page, '#plannerFilterStatusText', 'Showing 1 of 84');
+    assert.deepEqual(await familyCells.allTextContents(), ['Unspecified']);
+    await planner.locator('#plannerClearFiltersButton').click();
+    assert.equal(await family.textContent(), 'All product families');
     await planner.getByRole('button', { name: 'Select Test Cases' }).click();
     await planner.getByRole('checkbox', { name: 'Select test case 1005', exact: true }).check();
     await product.click();
@@ -130,6 +151,19 @@ test('Planner and Tracker compact filters work with full suite data in Chromium'
     assert.equal(await status.getAttribute('aria-expanded'), 'false');
     assert.equal(await status.evaluate(e => e === document.activeElement), true);
     await awaitMatch(page, '#plannerFilterStatusText', 'Showing 3 of 84');
+    await family.click();
+    const familySearch = familyMenu.getByRole('searchbox');
+    await familySearch.fill('hySys');
+    await familyMenu.getByRole('checkbox', { name: 'HYSYS Family', exact: true }).check();
+    await awaitMatch(page, '#plannerFilterStatusText', 'Showing 2 of 84');
+    await familySearch.fill('transfer');
+    await familyMenu.getByRole('checkbox', { name: 'Heat Transfer Family', exact: true }).check();
+    await familyMenu.getByRole('button', { name: 'Done' }).click();
+    assert.equal(await family.textContent(), '2 product families selected');
+    await awaitMatch(page, '#plannerFilterStatusText', 'Showing 3 of 84');
+    await family.click();
+    await familyMenu.getByRole('button', { name: 'Clear Selection' }).click();
+    await familyMenu.getByRole('button', { name: 'Done' }).click();
     await product.click();
     for (const name of ['Dynamics', 'Heat Exchanger', 'LNG']) {
       assert.equal(await productMenu.getByRole('checkbox', { name, exact: true }).isChecked(), true);
@@ -179,7 +213,9 @@ test('Planner and Tracker compact filters work with full suite data in Chromium'
     assert.equal(await planner.getByRole('checkbox', { name: 'Select test case 1005', exact: true }).isChecked(), true);
     await planner.getByRole('button', { name: 'Generate UFT Playlist' }).click();
     await planner.getByRole('button', { name: 'Open Preview' }).click();
-    assert.match(await planner.locator('#playlistPreviewText').textContent(), /VSTS1005/);
+    const playlist = await planner.locator('#playlistPreviewText').textContent();
+    assert.match(playlist, /VSTS1005/);
+    assert.match(playlist, /ClassSampleTest/);
     await page.keyboard.press('Escape');
     await planner.getByRole('button', { name: 'Unselect All', exact: true }).click();
     await planner.getByRole('button', { name: 'Select All', exact: true }).click();
