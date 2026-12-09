@@ -80,7 +80,7 @@ test('exact/partial IDs, case-insensitive title/script, multi-outcome OR and col
   assert.equal(M.process(rows, { title: { text: 'alpha' } }).length, 30);
   assert.equal(M.process(rows, { script: { text: 'vsts_b' } }).length, 30);
   assert.equal(M.process(rows, { round1: { values: ['Passed', 'Failed'] } }).length, 60);
-  assert.equal(M.process(rows, { round1: { values: [] } }).length, 0);
+  assert.equal(M.process(rows, { round1: { values: [] } }).length, 60);
   assert.equal(M.process(rows, {}).length, 60);
   assert.equal(M.process(rows, { round1: { values: ['Failed'] }, title: { text: 'alpha' },
     round2: { values: ['Not Executed'] }, defects: { mode: 'unlinked' } }).length, 30);
@@ -151,11 +151,13 @@ function ui() {
     replaceChildren(...children) { this._text = ''; this.children = []; this.append(...children); }
     add(child) { this.append(child); }
     setAttribute(key, value) { this.attributes[key] = value; }
+    removeAttribute(key) { delete this.attributes[key]; }
+    closest() { return null; }
     addEventListener(key, handler) { this.listeners[key] = handler; }
     showModal() { this.open = true; }
     close() { this.open = false; }
     hidePopover() { this.open = false; }
-    getBoundingClientRect() { return { left: 400, top: 100, bottom: 130 }; }
+    getBoundingClientRect() { return { left: 400, top: 100, bottom: 130, width: 170 }; }
     remove() {}
     click() {}
     focus() {}
@@ -213,8 +215,9 @@ function ui() {
     window: { innerWidth: 1280, innerHeight: 900, RegressionTrackerModel: M, confirm: () => true, addEventListener() {} },
     document: { getElementById: $, createElement: tag => new Element(tag),
       createElementNS: (_, tag) => new Element(tag), createDocumentFragment: () => new Element('#fragment'),
-      createTextNode: text => new Element('#text', text), body: new Element('body') },
-    Option, console, TextDecoder, URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
+      createTextNode: text => new Element('#text', text), body: new Element('body'),
+      addEventListener() {}, documentElement: { clientWidth: 1280, clientHeight: 900 } },
+    Option, console, TextDecoder, AbortController, URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
     fetch: async (url, options = {}) => {
       const path = url.replace('/api/result-tracker', ''); calls.push([path, options]);
       const data = await respond(path, options);
@@ -222,7 +225,9 @@ function ui() {
         blob: async () => 'file', headers: { get: () => 'attachment; filename="Result_Tracker.xlsx"' } };
     },
   });
-  vm.runInContext(fs.readFileSync('frontend/regression-tracker.js', 'utf8'), sandbox);
+  for (const file of ['multi-select-filter.js', 'regression-tracker.js']) {
+    vm.runInContext(fs.readFileSync(`frontend/${file}`, 'utf8'), sandbox);
+  }
   const flush = () => new Promise(resolve => setImmediate(resolve));
   async function load(suiteId = 3) {
     $('rtSuiteUrl').value = `https://dev.azure.com/org/project/_testPlans/execute?planId=2&suiteId=${suiteId}`;
@@ -235,10 +240,21 @@ function ui() {
     currentRespond: () => respond, exportButtons: panel.querySelectorAll('[data-format]') };
 }
 
-function selectOutcomes($, stage, values) {
-  const select = $(`rtFilter-${stage}`);
-  select.children.forEach(option => { option.selected = values.includes(option.value); });
-  select.onchange();
+function selectOptions($, key, labels) {
+  const id = `rtFilter-${key}`;
+  $(id).onclick();
+  const menu = $(id + '-menu');
+  const options = menu.children.find(node => node.classes.has('multi-filter-options')).children;
+  const choices = options.filter(row => row.tag === 'label');
+  for (const row of choices) {
+    const [checkbox, label] = row.children;
+    const checked = labels.includes(label.textContent);
+    if (Boolean(checkbox.checked) === checked) continue;
+    checkbox.checked = checked;
+    checkbox.onchange();
+  }
+  menu.children.at(-1).children.at(-1).onclick();
+  return choices.map(row => row.textContent);
 }
 
 test('UI independent filtering/sorting, active indicators, pagination and all/filtered exports before pagination', async () => {
@@ -259,10 +275,10 @@ test('UI independent filtering/sorting, active indicators, pagination and all/fi
   $('rtNext').onclick(); assert.equal($('rtPageInfo').textContent, 'Page 2 of 3');
   $('rtPage').value = '999'; $('rtGo').onclick(); assert.match($('rtPageError').textContent, /whole page/);
   $('rtSize').value = '50'; $('rtSize').onchange(); assert.equal($('rtRows').children.length, 50);
-  selectOutcomes($, 'round1', []); assert.match($('rtRows').textContent, /No test cases match/);
+  selectOptions($, 'round1', []); assert.match($('rtCount').textContent, /Showing 60 of 60/);
   $('rtClear').onclick();
-  selectOutcomes($, 'round1', ['Passed']);
-  assert.equal($('rtFilter-round1').children.find(option => option.value === 'Passed').selected, true);
+  selectOptions($, 'round1', ['Passed']);
+  assert.equal($('rtFilter-round1').textContent, 'Passed');
   $('rtFilter-title').value = 'be';
   $('rtFilter-title').oninput();
   $('rtFilter-title').value = 'beta';
@@ -281,20 +297,18 @@ test('Assigned Tester uses current point identities and combines with a status f
   await load();
   const requestCount = calls.length;
   const testers = $('rtFilter-tester');
-  assert.equal(testers.children[0].textContent, 'All');
-  assert.deepEqual(testers.children.slice(1).map(option => option.textContent),
+  assert.equal(testers.textContent, 'All testers');
+  assert.deepEqual(selectOptions($, 'tester', ['QA Tester (tester-a)', 'Unassigned']),
     ['QA Tester (tester-a)', 'QA Tester (tester-b)', 'Unassigned', 'Unknown / unverified']);
-  testers.value = 'tester-a';
-  testers.onchange();
-  assert.match($('rtCount').textContent, /Showing 2 of 60/);
-  selectOutcomes($, 'round1', ['Passed']);
+  assert.match($('rtCount').textContent, /Showing 3 of 60/);
+  selectOptions($, 'round1', ['Passed']);
   assert.match($('rtCount').textContent, /Showing 2 of 60/);
   assert.equal(calls.length, requestCount);
   await exportButtons.find(button => button.dataset.format === 'xlsx' && button.dataset.subset === 'filtered').onclick();
   assert.deepEqual(Array.from(exports[0].rows, row => row.id), [2, 4]);
   assert.equal('tester' in exports[0].rows[0], false);
   $('rtClear').onclick();
-  assert.equal(testers.value, '');
+  assert.equal(testers.textContent, 'All testers');
   assert.match($('rtCount').textContent, /Showing 60 of 60/);
 });
 
@@ -316,7 +330,8 @@ test('UI editing, persistence errors retain drafts, round 3 preservation and ref
   $('rtRound3').checked = false; await $('rtRound3').onchange();
   $('rtRound3').checked = true; await $('rtRound3').onchange();
   assert.equal(round3().value, 'Passed');
-  round3().value = ''; await round3().onchange();
+  const round3Cell = $('rtRows').children[0].children.find(td => td.dataset.key === 'round3');
+  await round3Cell.children.find(node => node.textContent === 'Clear local override').onclick();
   assert.equal(contexts.get('one').records['1:1:7'].overrides.round3, undefined);
   await $('rtRefresh').onclick(); assert.match($('rtRows').textContent, /环境/);
   await $('rtManageCycles').onclick();
@@ -362,7 +377,7 @@ test('refresh uses the server revision and suspends a hidden Round 3 filter and 
   await $('rtRefresh').onclick();
   assert.equal($('rtRound3').checked, true);
   header('round3')[0].onclick();
-  selectOutcomes($, 'round3', ['Passed']);
+  selectOptions($, 'round3', ['Passed']);
   assert.match($('rtCount').textContent, /Showing 30 of 60/);
   $('rtRound3').checked = false;
   await $('rtRound3').onchange();
@@ -384,7 +399,7 @@ test('a cell dropdown saves only its point and stage and reverts if a save fails
   assert.equal(firstRound().value, 'Blocked');
   assert.equal(cell(0, 'round2').children[0].value, '');
   assert.equal(cell(1, 'round1').children[0].value, '');
-  assert.equal($('rtFilter-round1').children[0].selected, true);
+  assert.equal($('rtFilter-round1').textContent, 'All statuses');
   assert.deepEqual(contexts.get('one').records['1:1:7'].overrides, { round1: 'Blocked' });
 
   const originalRespond = app.currentRespond();
@@ -396,10 +411,10 @@ test('a cell dropdown saves only its point and stage and reverts if a save fails
   await $('rtRefresh').onclick();
   assert.equal(firstRound().value, 'Blocked');
 
-  cell(0, 'round1').children.find(node => node.tag === 'button').onclick();
+  cell(0, 'round1').children.find(node => node.textContent === 'Details').onclick();
   assert.equal($('rtExecutionDialog').open, true);
   $('rtExecutionClose').onclick();
-  firstRound().value = ''; await firstRound().onchange();
+  await cell(0, 'round1').children.find(node => node.textContent === 'Clear local override').onclick();
   assert.equal(firstRound().children[0].textContent, 'Failed');
   assert.equal(contexts.get('one').records['1:1:7'].overrides.round1, undefined);
 });
@@ -599,16 +614,41 @@ test('inline outcome multi-selects, no tester column, all rows and local explici
   const { $, load } = ui();
   await load();
   assert.equal($('rtHeaders').children[0].children.some(cell => cell.dataset.key === 'tester'), false);
-  assert.equal($('rtFilter-round1').tag, 'select');
-  assert.equal($('rtFilter-round1').multiple, true);
-  selectOutcomes($, 'round1', ['Passed', 'Failed']);
+  assert.equal($('rtFilter-round1').tag, 'button');
+  assert.equal($('rtFilter-round1').attributes['aria-expanded'], 'false');
+  selectOptions($, 'round1', ['Passed', 'Failed']);
   assert.match($('rtCount').textContent, /Showing 60 of 60/);
-  selectOutcomes($, 'round1', ['']);
+  selectOptions($, 'round1', []);
   $('rtSize').value = '0'; $('rtSize').onchange();
   assert.equal($('rtRows').children.length, 60);
   const cell = $('rtRows').children[0].children.find(cell => cell.dataset.key === 'manual').children[0];
   cell.value = 'Not Executed'; await cell.onchange();
   assert.equal($('rtRows').children[0].children.find(cell => cell.dataset.key === 'manual').children[0].value, 'Not Executed');
+});
+
+test('round filters combine across columns and legacy outcomes stay visible and editable', async () => {
+  const { $, contexts, load, calls } = ui();
+  const records = contexts.get('one').records;
+  records['1:1:7'].overrides = { round1: 'Timeout', round2: 'Passed' };
+  records['2:1:7'].overrides = { round1: 'Aborted', round2: 'Passed' };
+  records['3:1:7'].overrides = { round1: 'Failed', round2: 'Passed' };
+  await load();
+  const before = calls.length;
+  selectOptions($, 'round1', ['Failed', 'Timeout']);
+  selectOptions($, 'round2', ['Passed']);
+  assert.deepEqual($('rtRows').children.map(row => row.dataset.key), ['1:1:7', '3:1:7']);
+  selectOptions($, 'round1', ['Other outcomes']);
+  assert.equal(calls.length, before);
+  assert.deepEqual($('rtRows').children.map(row => row.dataset.key), ['2:1:7']);
+  const editor = $('rtRows').children[0].children.find(cell => cell.dataset.key === 'round1').children[0];
+  assert.equal(editor.children.find(option => option.value === editor.value).textContent, 'Aborted');
+  assert.deepEqual(editor.children.filter(option => !option.hidden && !option.disabled).map(option => option.textContent),
+    ['Not Executed', 'Passed', 'Failed', 'Timeout', 'Blocked']);
+  assert.equal(records['2:1:7'].overrides.round1, 'Aborted');
+  editor.value = 'Failed';
+  await editor.onchange();
+  assert.equal(contexts.get('one').records['2:1:7'].overrides.round1, 'Failed');
+  assert.equal(contexts.get('one').records['2:1:7'].overrides.round2, 'Passed');
 });
 
 for (const count of [100, 500, 1000, 5000]) test(`local table performance at ${count} cases without network`, () => {

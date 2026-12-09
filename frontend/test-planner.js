@@ -244,10 +244,10 @@
               <th class="planner-selection-cell"></th>
               <th><input id="plannerFilterId" type="search" aria-label="Filter Test Case ID" placeholder="Filter ID"></th>
               <th><input id="plannerFilterTitle" type="search" aria-label="Filter Title" placeholder="Filter title"></th>
-              <th><select id="plannerFilterStatus" aria-label="Filter Status"><option value="">All statuses</option><option>Passed</option><option>Active</option><option>Failed</option></select></th>
-              <th><input id="plannerFilterProductArea" type="search" aria-label="Filter Product Area" placeholder="Filter product area"></th>
-              <th><input id="plannerFilterTester" type="search" aria-label="Filter Current Tester" placeholder="Filter tester"></th>
-              <th><select id="plannerFilterAutomationTestTool" aria-label="Filter Automation Test Tool"><option value="">All tools</option></select></th>
+              <th><div id="plannerFilterStatusSlot"></div></th>
+              <th><div id="plannerFilterProductAreaSlot"></div></th>
+              <th><div id="plannerFilterTesterSlot"></div></th>
+              <th><div id="plannerFilterAutomationTestToolSlot"></div></th>
             </tr>
           </thead>
           <tbody id="plannerRows"></tbody>
@@ -356,10 +356,26 @@
   const filters = {
     id: plannerPanel.querySelector('#plannerFilterId'),
     title: plannerPanel.querySelector('#plannerFilterTitle'),
-    status: plannerPanel.querySelector('#plannerFilterStatus'),
-    productArea: plannerPanel.querySelector('#plannerFilterProductArea'),
-    tester: plannerPanel.querySelector('#plannerFilterTester'),
-    automationTestTool: plannerPanel.querySelector('#plannerFilterAutomationTestTool'),
+  };
+  const MultiFilter = window.MultiSelectFilter;
+  const addFilter = (name, label, allLabel, searchPlaceholder, summarize) => {
+    const id = `plannerFilter${name}`;
+    const filter = MultiFilter.create({ id, label: `Filter ${label}`, allLabel,
+      searchPlaceholder, summarize, onChange: () => renderRows() });
+    plannerPanel.querySelector(`#${id}Slot`).append(filter.trigger);
+    return filter;
+  };
+  const statusFilter = addFilter('Status', 'Status', 'All statuses');
+  const areaFilter = addFilter('ProductArea', 'Product Area', 'All product areas',
+    'Search product areas...', count => `${count} product areas selected`);
+  const testerFilter = addFilter('Tester', 'Current Tester', 'All testers', 'Search testers...');
+  const toolFilter = addFilter('AutomationTestTool', 'Automation Test Tool', 'All tools');
+  const categoricalFilters = [statusFilter, areaFilter, testerFilter, toolFilter];
+  const categoryValue = value => String(value ?? '').trim() ? String(value) : '';
+  const testerKey = row => {
+    if (row.testerKnown === false) return 'unknown';
+    if (row.testerId === '00000000-0000-0000-0000-000000000000') return 'unassigned';
+    return String(row.testerId || row.testerEmail || row.tester || 'unassigned').toLowerCase();
   };
 
   const normalTabs = [
@@ -481,10 +497,10 @@
     const includes = (value, query) => String(value ?? '').toLowerCase().includes(String(query || '').trim().toLowerCase());
     return includes(row.testCaseId, filters.id.value)
       && includes(row.title, filters.title.value)
-      && (!filters.status.value || row.status === filters.status.value)
-      && includes(row.productArea, filters.productArea.value)
-      && includes(window.TestSuiteState?.testerLabel(row) || row.tester || 'Unassigned', filters.tester.value)
-      && (!filters.automationTestTool.value || row.automationTestTool === filters.automationTestTool.value);
+      && statusFilter.matches(row.status)
+      && areaFilter.matches(categoryValue(row.productArea))
+      && testerFilter.matches(testerKey(row))
+      && toolFilter.matches(categoryValue(row.automationTestTool));
   };
 
   const renderRows = () => {
@@ -542,23 +558,33 @@
   };
 
   const clearFilters = () => {
-    Object.values(filters).forEach((control) => { control.value = ''; });
+    Object.values(filters).forEach(control => { control.value = ''; });
+    categoricalFilters.forEach(filter => filter.clear());
     renderRows();
   };
 
-  const populateAutomationTestToolFilter = () => {
-    const values = [...new Set(state.rows.map((row) => String(row.automationTestTool || '').trim()).filter(Boolean))]
-      .sort((a, b) => a.localeCompare(b));
-    const options = [document.createElement('option')];
-    options[0].value = '';
-    options[0].textContent = 'All tools';
-    values.forEach((value) => {
-      const option = document.createElement('option');
-      option.value = value;
-      option.textContent = value;
-      options.push(option);
-    });
-    filters.automationTestTool.replaceChildren(...options);
+  const populateFilters = () => {
+    const optionsFor = key => {
+      const values = new Set(state.rows.map(row => categoryValue(row[key])));
+      const missing = values.has('Unspecified') ? 'Unspecified (no value)' : 'Unspecified';
+      return [...values].map(value => ({ value, label: value || missing }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+    };
+    populateStatusFilter();
+    areaFilter.setOptions(optionsFor('productArea'));
+    toolFilter.setOptions(optionsFor('automationTestTool'));
+    populateTesterFilter();
+  };
+
+  const populateStatusFilter = () => {
+    const available = new Set(state.rows.map(row => row.status));
+    statusFilter.setOptions(['Passed', 'Active', 'Failed'].filter(value => available.has(value))
+      .map(value => ({ value, label: value })));
+  };
+
+  const populateTesterFilter = () => {
+    testerFilter.setOptions(MultiFilter.testerOptions(state.rows, testerKey,
+      row => window.TestSuiteState?.testerLabel(row) || row.tester || 'Unassigned'));
   };
 
   const loadWorkItemMetadata = async (points) => {
@@ -646,13 +672,14 @@
           productArea: item.productArea || '',
           tester: point.tester || '',
           testerId: point.testerId || null,
+          testerEmail: point.testerEmail || '',
           testerKnown: point.testerKnown,
           automationTestTool: item.automationTestTool || '',
           pointIndex: index,
         };
       });
 
-      populateAutomationTestToolFilter();
+      populateFilters();
       clearFilters();
       renderSummary();
       elements.results.hidden = false;
@@ -666,7 +693,7 @@
   });
 
   Object.values(filters).forEach((control) => {
-    control.addEventListener(control.tagName === 'SELECT' ? 'change' : 'input', renderRows);
+    control.addEventListener('input', renderRows);
   });
 
   plannerPanel.querySelector('#plannerClearFiltersButton').addEventListener('click', clearFilters);
@@ -1063,9 +1090,12 @@
       if (!point) continue;
       row.tester = point.tester;
       row.testerId = point.testerId;
+      row.testerEmail = point.testerEmail;
       row.testerKnown = point.testerKnown;
       row.status = plannerStatus(point.outcome);
     }
+    populateStatusFilter();
+    populateTesterFilter();
     renderRows();
     renderSummary();
   });

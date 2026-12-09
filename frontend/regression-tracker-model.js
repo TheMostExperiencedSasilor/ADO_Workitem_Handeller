@@ -2,8 +2,16 @@
   'use strict';
   const stages = ['round1', 'round2', 'round3', 'single', 'manual'];
   const roundStages = ['round1', 'round2', 'round3'];
-  const overrideOutcomes = ['Not Executed', 'In Progress', 'Passed', 'Failed', 'Blocked', 'Aborted',
-    'Inconclusive', 'Timeout', 'Error', 'Warning', 'Not Applicable', 'Paused', 'Unspecified'];
+  const editableOutcomes = ['Not Executed', 'Passed', 'Failed', 'Timeout', 'Blocked'];
+  const otherOutcomes = 'Other outcomes';
+  const standardOutcomes = new Set(editableOutcomes);
+  const outcomeCategory = value => !value || value === 'Not Executed (local)' ? 'Not Executed'
+    : standardOutcomes.has(value) ? value : otherOutcomes;
+  function outcomeOptions(rows, stage) {
+    const values = rows.some(row => outcomeCategory(row[stage]) === otherOutcomes)
+      ? [...editableOutcomes, otherOutcomes] : editableOutcomes;
+    return values.map(value => ({ value, label: value }));
+  }
   const roundOutcomes = ['Passed', 'Failed', 'Timeout'];
   const outcomes = ['Not Executed', 'In Progress', 'Passed', 'Failed', 'Blocked', 'Aborted',
     'Inconclusive', 'Timeout', 'Error', 'Warning', 'Not Applicable', 'Paused', 'Unspecified'];
@@ -52,8 +60,11 @@
   function matches(row, filters) {
     return Object.entries(filters).every(([key, filter]) => {
       const value = key === 'defects' ? row.defects.join(', ') : String(row[key] ?? '');
-      if (key === 'tester') return row.testerKey === filter.testerKey;
-      if (filter.values) return filter.values.includes(value);
+      if (filter.values) {
+        const category = key === 'tester' ? row.testerKey : outcomeCategory(value);
+        return typeof filter.values.has === 'function' ? !filter.values.size || filter.values.has(category)
+          : !filter.values.length || filter.values.includes(category);
+      }
       if (filter.mode === 'empty' || filter.mode === 'unlinked') return !value.trim();
       if (filter.mode === 'notEmpty' || filter.mode === 'linked') return Boolean(value.trim());
       const text = (filter.text || '').trim();
@@ -117,7 +128,7 @@
     }
     return [...new Set(tokens.map(Number))];
   }
-  const api = { stages, roundStages, overrideOutcomes, roundOutcomes, outcomes, columns, displayColumns, normalize,
+  const api = { stages, roundStages, editableOutcomes, outcomeOptions, roundOutcomes, outcomes, columns, displayColumns, normalize,
     matches, process, page, roundOutcomeCounts, nextSort, parseDefects };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RegressionTrackerModel = api;

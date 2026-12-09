@@ -19,10 +19,10 @@ test('planner keeps Test Case ID as the first real data column', () => {
 
 test('Automation Test Tool is populated and filterable in the planner', () => {
   assert.match(planner, /data-label="Automation Test Tool"/);
-  assert.match(planner, /<select id="plannerFilterAutomationTestTool"/);
+  assert.match(planner, /id="plannerFilterAutomationTestToolSlot"/);
   assert.match(planner, /automationTestToolFromFields\(fields\)/);
-  assert.match(planner, /populateAutomationTestToolFilter\(\)/);
-  assert.match(planner, /row\.automationTestTool === filters\.automationTestTool\.value/);
+  assert.match(planner, /toolFilter\.setOptions\(optionsFor\('automationTestTool'\)\)/);
+  assert.match(planner, /toolFilter\.matches\(categoryValue\(row\.automationTestTool\)\)/);
   assert.match(planner, /row\.automationTestTool \|\| ''/);
 });
 

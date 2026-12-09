@@ -79,7 +79,7 @@ async function loadPlanner() {
     },
   });
   get('#plannerColumns').children = Array.from({ length: 7 }, () => element('col'));
-  for (const file of ['app.js', 'test-results-context.js', 'test-planner.js', 'test-result-charts.js', 'test-results-summary.js']) {
+  for (const file of ['multi-select-filter.js', 'app.js', 'test-results-context.js', 'test-planner.js', 'test-result-charts.js', 'test-results-summary.js']) {
     vm.runInContext(fs.readFileSync(`frontend/${file}`, 'utf8'), context);
   }
   await new Promise((resolve) => setImmediate(resolve));

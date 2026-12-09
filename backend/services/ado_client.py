@@ -23,8 +23,10 @@ def test_point_tester(point: dict[str, Any]) -> dict[str, Any]:
     )
     if tester_name == "00000000-0000-0000-0000-000000000000":
         tester_name = ""
-    return {"tester": tester_name, "testerId": tester.get("id") if isinstance(tester, dict) else None,
-            "testerKnown": tester_known}
+    identity = tester if isinstance(tester, dict) else {}
+    email = identity.get("uniqueName") or ""
+    return {"tester": tester_name, "testerId": identity.get("id"),
+            "testerKnown": tester_known, "testerEmail": email if isinstance(email, str) and "@" in email else ""}
 
 
 class AdoClient:

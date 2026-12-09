@@ -3,6 +3,7 @@
   const panel = document.getElementById('regressionTrackerPanel');
   if (!panel) return;
   const M = window.RegressionTrackerModel;
+  const MultiFilter = window.MultiSelectFilter;
   panel.innerHTML = `
     <h2>Result Tracker</h2>
     <p class="mini-status">Edits to results and investigation fields are saved locally.</p>
@@ -174,7 +175,7 @@
   }
   function reset() {
     generation++; context = null; adoRows = []; normalized = []; filtered = []; loaded = false; busy = false; page = 1;
-    filters = {}; sort = null; detailGeneration++;
+    clearFilters(); refreshFilterOptions(); sort = null; detailGeneration++;
     csvFiles = []; selectedFile = null;
     for (const id of ['rtEditDialog', 'rtExecutionDialog', 'rtNewDialog', 'rtSyncDialog', 'rtImportDialog']) $(id).close();
     $('rtWarnings').hidden = true; loadMappings(); render();
@@ -461,10 +462,16 @@
   };
   function recompute() {
     normalized = context ? M.normalize(adoRows, context) : [];
+    refreshFilterOptions();
     applyView();
   }
   function applyView() {
-    filtered = M.process(normalized, filters, sort, context?.showRound3);
+    const active = { ...filters };
+    for (const [key, control] of categoricalFilters) {
+      const values = control.activeValues();
+      if (values.size) active[key] = { values };
+    }
+    filtered = M.process(normalized, active, sort, context?.showRound3);
     render();
   }
   function resort() { page = 1; applyView(); }
@@ -524,13 +531,14 @@
       sortButton.onclick = () => { sort = M.nextSort(sort, key); resort(); };
       const heading = node('div', null, 'rt-header');
       heading.append(sortButton);
-      const filter = key === 'tester' ? null
-        : M.stages.includes(key) ? outcomeFilter(key, label) : textFilter(key, label);
+      const categorical = categoricalFilters.get(key);
+      const filter = categorical ? null : textFilter(key, label);
       cell.append(heading);
-      if (filter) cell.append(filter.element);
+      cell.append(categorical?.trigger || filter.element);
       headerCells.set(key, { cell, sortButton, label, filter });
     }
     if (columns.length !== visibleColumns.length) {
+      if (!context?.showRound3) categoricalFilters.get('round3').close();
       const row = node('tr');
       row.append(...columns.map(([key]) => headerCells.get(key).cell));
       $('rtHeaders').replaceChildren(row);
@@ -558,24 +566,26 @@
     const source = node('small', row.sources[stage], 'rt-point');
     source.id = `${select.id}-source`;
     select.setAttribute('aria-describedby', source.id);
-    select.add(new Option(override ? 'Use saved snapshot / empty' : row[stage], ''));
-    const choices = override && !M.overrideOutcomes.includes(override)
-      ? [...M.overrideOutcomes, override] : M.overrideOutcomes;
-    for (const value of choices) {
-      const option = new Option(!override && value === row[stage] ? `${value} (local)` : value, value);
-      option.hidden = !M.overrideOutcomes.includes(value);
-      select.add(option);
+    // An affected cell can display its saved outcome even when it cannot be chosen.
+    // The empty value also distinguishes a snapshot from an explicit local override.
+    const current = override && M.editableOutcomes.includes(override) ? override : '';
+    if (!current) {
+      const saved = new Option(row[stage], '');
+      saved.hidden = true;
+      saved.disabled = true;
+      select.add(saved);
     }
-    select.value = override;
-    select.onchange = async () => {
-      const value = select.value;
-      if (value === override) return;
-      if (saving || busy || urlChanged() || !context || (value && !M.overrideOutcomes.includes(value))) {
-        select.value = override;
+    for (const value of M.editableOutcomes) select.add(new Option(value, value));
+    select.value = current;
+
+    const restore = override ? node('button', 'Clear local override', 'rt-cell rt-execution-details') : null;
+    async function persist(value, control) {
+      if (saving || busy || urlChanged() || !context) {
+        select.value = current;
         return;
       }
       const token = generation;
-      const hadFocus = document.activeElement === select;
+      const hadFocus = document.activeElement === control;
       const overrides = { ...(context.records[row.key]?.overrides || {}) };
       if (value) overrides[stage] = value;
       else delete overrides[stage];
@@ -583,16 +593,27 @@
         await saveRecord(row.key, { overrides });
         message('rtStatus', value ? `${identity} saved as ${value}.` : `Local override cleared for ${identity}.`);
       } catch (error) {
-        select.value = override;
+        select.value = current;
         if (token === generation) message('rtStatus', error.message, true);
       } finally {
         if (token === generation && hadFocus && document.activeElement === document.body) {
           $(select.id)?.focus({ preventScroll: true });
         }
       }
+    }
+    select.onchange = () => {
+      if (M.editableOutcomes.includes(select.value) && select.value !== current) return persist(select.value, select);
+      select.value = current;
     };
     outcomeEditors.push(select);
     cell.append(select, source);
+    if (restore) {
+      restore.type = 'button';
+      restore.setAttribute('aria-label', `Clear local override for ${identity}`);
+      restore.onclick = () => persist('', restore);
+      outcomeEditors.push(restore);
+      cell.append(restore);
+    }
     if (row.executions[stage]?.length) {
       const details = node('button', 'Details', 'rt-cell rt-execution-details');
       details.type = 'button';
@@ -603,7 +624,6 @@
   }
 
   function render() {
-    assignedTester.update(filters.tester);
     renderRoundSummary();
     const columns = M.displayColumns.filter(([key]) => key !== 'round3' || context?.showRound3);
     renderHeaders(columns);
@@ -662,7 +682,11 @@
     go(value);
   }
   $('rtGo').onclick = typedPage; $('rtPage').onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); typedPage(); } };
-  $('rtClear').onclick = () => { filters = {}; resort(); };
+  function clearFilters() {
+    filters = {};
+    for (const control of categoricalFilters.values()) control.clear();
+  }
+  $('rtClear').onclick = () => { clearFilters(); resort(); };
   function textFilter(key, label) {
     const element = node('div', null, 'rt-inline-filter');
     const input = node('input');
@@ -701,60 +725,12 @@
     } };
   }
 
-  function testerFilter(label) {
-    const element = node('div', null, 'rt-inline-filter');
-    const select = node('select');
-    select.id = 'rtFilter-tester';
-    select.setAttribute('aria-label', `Filter ${label}`);
-    const heading = node('label', label);
-    heading.htmlFor = select.id;
-    element.append(heading, select);
-    let sourceRows;
-    let names = new Map();
-    select.onchange = () => {
-      const testerKey = select.value;
-      if (testerKey) filters.tester = { testerKey, label: names.get(testerKey) };
-      else delete filters.tester;
-      resort();
-    };
-    return { element, update(filter) {
-      if (sourceRows !== normalized) {
-        sourceRows = normalized;
-        names = new Map(sourceRows.map(row => [row.testerKey, row.tester]));
-        if (filter && !names.has(filter.testerKey)) names.set(filter.testerKey, filter.label);
-        const counts = new Map();
-        for (const name of names.values()) counts.set(name, (counts.get(name) || 0) + 1);
-        const choices = [...names].sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]));
-        select.replaceChildren(new Option('All', ''), ...choices.map(([key, name]) =>
-          new Option(counts.get(name) > 1 ? `${name} (${key})` : name, key)));
-      }
-      const value = filter?.testerKey || '';
-      if (select.value !== value) select.value = value;
-      element.classList.toggle('active', Boolean(value));
-    } };
-  }
-
-  function outcomeFilter(key, label) {
-    const element = node('div', null, 'rt-inline-filter');
-    const select = node('select');
-    select.id = `rtFilter-${key}`;
-    select.multiple = true; select.size = 3;
-    select.setAttribute('aria-label', `Filter ${label}`);
-    select.title = 'Select statuses directly here. Ctrl/Cmd selects multiple; All statuses clears this filter.';
-    select.onchange = () => {
-      const values = [...select.children].filter(option => option.selected).map(option => option.value);
-      if (values.includes('') && (filters[key] || values.length === 1)) delete filters[key];
-      else filters[key] = { values: values.filter(Boolean) };
-      resort();
-    };
-    element.append(select);
-    return { element, update(filter) {
-      const available = [...new Set([...M.outcomes, ...normalized.map(row => row[key]), ...(filters[key]?.values || [])])];
-      const options = [new Option('All statuses', ''), ...available.map(value => new Option(value, value))];
-      for (const option of options) option.selected = filter ? filter.values.includes(option.value) : option.value === '';
-      select.replaceChildren(...options);
-      element.classList.toggle('active', Boolean(filter));
-    } };
+  function refreshFilterOptions() {
+    const names = MultiFilter.testerOptions(normalized, row => row.testerKey, row => row.tester);
+    assignedTester.setOptions(names);
+    for (const stage of M.stages) {
+      categoricalFilters.get(stage).setOptions(M.outcomeOptions(normalized, stage));
+    }
   }
   function openEdit(row) {
     if (urlChanged()) { message('rtStatus', 'Load the changed Test Plan URL before editing tracker information.', true); return; }
@@ -881,7 +857,19 @@
   window.addEventListener('beforeunload', event => {
     if ($('rtEditDialog').open) { event.preventDefault(); event.returnValue = ''; }
   });
-  const assignedTester = testerFilter('Assigned Tester');
-  $('rtTesterFilter').append(assignedTester.element);
+  const assignedTester = MultiFilter.create({ id: 'rtFilter-tester', label: 'Filter Assigned Tester',
+    allLabel: 'All testers', searchPlaceholder: 'Search testers...', onChange: resort });
+  const testerLabel = node('label', 'Assigned Tester');
+  testerLabel.htmlFor = assignedTester.trigger.id;
+  $('rtTesterFilter').append(testerLabel, assignedTester.trigger);
+
+  const categoricalFilters = new Map([['tester', assignedTester]]);
+  for (const [key, label] of M.columns) {
+    if (!M.stages.includes(key)) continue;
+    categoricalFilters.set(key, MultiFilter.create({
+      id: `rtFilter-${key}`, label: `Filter ${label}`, allLabel: 'All statuses', onChange: resort,
+    }));
+  }
+  refreshFilterOptions();
   render();
 })();

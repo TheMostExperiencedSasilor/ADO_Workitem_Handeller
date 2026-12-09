@@ -50,7 +50,7 @@
 .rt-sort { display: flex; align-items: center; gap: 6px; text-align: left; font-weight: 600; }
 .rt-sort svg { flex-shrink: 0; }
 .rt-inline-filter { display: grid; gap: 4px; }
-.rt-inline-filter > input, .rt-inline-filter > select, .rt-outcome-filter {
+.rt-inline-filter > input, .rt-inline-filter > select {
   width: 100%; min-width: 0; margin: 0; padding: 5px 8px; min-height: 30px;
   color: var(--text); background: var(--panel); border: 1px solid var(--border);
   border-radius: 5px; font: inherit; font-weight: 400;
@@ -79,12 +79,12 @@
 .rt-candidate { padding: 10px 0; border-bottom: 1px solid var(--border); }
 .rt-candidate button { margin-right: 8px; }
 .rt-dialog button:disabled, #regressionTrackerPanel button:disabled { opacity: .5; cursor: not-allowed; }
-.rt-cell:focus-visible, .rt-sort:focus-visible, .rt-outcome-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.rt-cell:focus-visible, .rt-sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 @media (max-width: 760px) {
   .rt-round-summary-content { grid-template-columns: 1fr; }
 }
 .rt-tester-filter { width: min(100%, 240px); margin-left: auto; }
-.rt-tester-filter .rt-inline-filter { display: flex; align-items: center; gap: 8px; }
+.rt-tester-filter { display: flex; align-items: center; gap: 8px; }
 .rt-tester-filter label { flex: none; }
 .rt-import-dialog { width: min(1000px, 94vw); }
 .rt-acquisition-summary { white-space: pre-wrap; font-size: 13px; }
