@@ -2,7 +2,16 @@
   'use strict';
   const stages = ['round1', 'round2', 'round3', 'single', 'manual'];
   const roundStages = ['round1', 'round2', 'round3'];
-  const overrideOutcomes = ['Passed', 'Failed', 'Blocked', 'Timeout'];
+  const editableOutcomes = ['Not Executed', 'Passed', 'Failed', 'Timeout', 'Blocked'];
+  const otherOutcomes = 'Other outcomes';
+  const standardOutcomes = new Set(editableOutcomes);
+  const outcomeCategory = value => !value || value === 'Not Executed (local)' ? 'Not Executed'
+    : standardOutcomes.has(value) ? value : otherOutcomes;
+  function outcomeOptions(rows, stage) {
+    const values = rows.some(row => outcomeCategory(row[stage]) === otherOutcomes)
+      ? [...editableOutcomes, otherOutcomes] : editableOutcomes;
+    return values.map(value => ({ value, label: value }));
+  }
   const roundOutcomes = ['Passed', 'Failed', 'Timeout'];
   const outcomes = ['Not Executed', 'In Progress', 'Passed', 'Failed', 'Blocked', 'Aborted',
     'Inconclusive', 'Timeout', 'Error', 'Warning', 'Not Applicable', 'Paused', 'Unspecified'];
@@ -26,28 +35,35 @@
         comments: saved.comments || '', solution: saved.solution || '', defects: saved.defects || [],
         sources: { script: saved.scriptOverride == null ? 'ADO' : 'Local override' }, selected: {} };
       for (const stage of stages) {
-        const candidates = (row.executions[stage] || []).filter(item => item.runId === context.roundRuns[stage]);
+        const snapshot = saved.snapshots?.[stage];
+        const candidates = snapshot?.executions || [];
         const selection = saved.selections?.[stage];
         const chosen = candidates.find(item => item.runId === selection?.runId && item.resultId === selection?.resultId)
           || (candidates.length === 1 ? candidates[0] : null);
         result.selected[stage] = chosen;
         if (saved.overrides?.[stage]) {
           result[stage] = saved.overrides[stage]; result.sources[stage] = 'Local override';
+        } else if (snapshot?.outcome) {
+          result[stage] = snapshot.outcome; result.sources[stage] = `${snapshot.source} snapshot`;
         } else if (chosen) {
-          result[stage] = chosen.outcome; result.sources[stage] = 'ADO';
+          result[stage] = chosen.outcome; result.sources[stage] = 'Legacy ADO snapshot';
         } else {
           result[stage] = candidates.length > 1 ? 'Unassigned (multiple results)' : 'Not Executed';
-          result.sources[stage] = candidates.length > 1 ? 'Choose an execution' : 'No mapped execution';
+          result.sources[stage] = candidates.length > 1 ? 'Choose a saved execution' : 'Empty (no saved result)';
         }
       }
+      result.executions = Object.fromEntries(stages.map(stage => [stage, saved.snapshots?.[stage]?.executions || []]));
       return result;
     });
   }
   function matches(row, filters) {
     return Object.entries(filters).every(([key, filter]) => {
       const value = key === 'defects' ? row.defects.join(', ') : String(row[key] ?? '');
-      if (key === 'tester') return row.testerKey === filter.testerKey;
-      if (filter.values) return filter.values.includes(value);
+      if (filter.values) {
+        const category = key === 'tester' ? row.testerKey : outcomeCategory(value);
+        return typeof filter.values.has === 'function' ? !filter.values.size || filter.values.has(category)
+          : !filter.values.length || filter.values.includes(category);
+      }
       if (filter.mode === 'empty' || filter.mode === 'unlinked') return !value.trim();
       if (filter.mode === 'notEmpty' || filter.mode === 'linked') return Boolean(value.trim());
       const text = (filter.text || '').trim();
@@ -111,7 +127,7 @@
     }
     return [...new Set(tokens.map(Number))];
   }
-  const api = { stages, roundStages, overrideOutcomes, roundOutcomes, outcomes, columns, normalize,
+  const api = { stages, roundStages, editableOutcomes, outcomeOptions, roundOutcomes, outcomes, columns, normalize,
     matches, process, page, roundOutcomeCounts, nextSort, parseDefects };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RegressionTrackerModel = api;

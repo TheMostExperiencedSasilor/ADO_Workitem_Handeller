@@ -19,10 +19,10 @@ test('planner keeps Test Case ID as the first real data column', () => {
 
 test('Automation Test Tool is populated and filterable in the planner', () => {
   assert.match(planner, /data-label="Automation Test Tool"/);
-  assert.match(planner, /<select id="plannerFilterAutomationTestTool"/);
+  assert.match(planner, /id="plannerFilterAutomationTestToolSlot"/);
   assert.match(planner, /automationTestToolFromFields\(fields\)/);
-  assert.match(planner, /populateAutomationTestToolFilter\(\)/);
-  assert.match(planner, /row\.automationTestTool === filters\.automationTestTool\.value/);
+  assert.match(planner, /toolFilter\.setOptions\(optionsFor\('automationTestTool'\)\)/);
+  assert.match(planner, /toolFilter\.matches\(categoryValue\(row\.automationTestTool\)\)/);
   assert.match(planner, /row\.automationTestTool \|\| ''/);
 });
 
@@ -39,7 +39,7 @@ test('planner wraps normal text but keeps Test Case IDs and status intact', () =
 });
 
 test('column resize updates colgroup, every real cell and total table width', () => {
-  assert.match(js, /DEFAULT_WIDTHS = \[145, 560, 155, 230, 240, 220\]/);
+  assert.match(js, /DEFAULT_WIDTHS = \[145, 560, 155, 200, 230, 240, 220\]/);
   assert.match(js, /setExactWidth\(cols\[index \+ 1\], width\)/);
   assert.match(js, /querySelectorAll\(`tr > :nth-child\(\$\{position\}\)`\)/);
   assert.match(js, /setExactWidth\(cell, width\)/);

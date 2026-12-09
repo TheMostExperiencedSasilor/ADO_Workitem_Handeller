@@ -135,26 +135,12 @@
     const progressText = document.querySelector('#playlistProgressText');
     const plannerStatus = document.querySelector('#plannerSuiteStatus');
     const plannerForm = document.querySelector('#plannerSuiteForm');
-    const productInput = document.querySelector('#plannerFilterProductArea');
-    const testerInput = document.querySelector('#plannerFilterTester');
-    if (!panel || !tableBody || !generateButton || !openPreviewButton || !exportButton || !productInput || !testerInput) return false;
+    if (!panel || !tableBody || !generateButton || !openPreviewButton || !exportButton) return false;
 
     const rowCatalog = new Map();
     const selectedIds = new Set();
     let generatedPlaylists = [];
     let currentPreviewIndex = 0;
-
-    const productSelect = document.createElement('select');
-    productSelect.id = 'plannerFilterProductAreaDropdown';
-    productSelect.setAttribute('aria-label', 'Filter Product Area');
-    productInput.hidden = true;
-    productInput.insertAdjacentElement('afterend', productSelect);
-
-    const testerSelect = document.createElement('select');
-    testerSelect.id = 'plannerFilterTesterDropdown';
-    testerSelect.setAttribute('aria-label', 'Filter Current Tester');
-    testerInput.hidden = true;
-    testerInput.insertAdjacentElement('afterend', testerSelect);
 
     const variantSelect = document.createElement('select');
     variantSelect.id = 'playlistPreviewVariant';
@@ -170,66 +156,26 @@
       plannerStatus.classList.toggle('ok', !error && Boolean(message));
     };
 
-    const populateSelect = (select, firstLabel, values, currentValue = '') => {
-      const previous = currentValue || select.value;
-      select.replaceChildren();
-      const all = document.createElement('option');
-      all.value = '';
-      all.textContent = firstLabel;
-      select.appendChild(all);
-      values.forEach((value) => {
-        const option = document.createElement('option');
-        option.value = value;
-        option.textContent = value;
-        select.appendChild(option);
-      });
-      select.value = values.includes(previous) ? previous : '';
-    };
-
-    const syncDropdownOptions = () => {
-      const productAreas = [...new Set([...rowCatalog.values()].map((row) => row.productArea).filter(Boolean))]
-        .sort((a, b) => a.localeCompare(b));
-      const suite = window.TestSuiteState?.get(window.TestPlannerSuiteContext?.());
-      const testers = [...new Set(suite
-        ? suite.testPoints.map(window.TestSuiteState.testerLabel)
-        : [...rowCatalog.values()].map((row) => row.tester || 'Unassigned'))]
-        .sort((a, b) => a.localeCompare(b));
-      populateSelect(productSelect, 'All product areas', productAreas, productInput.value);
-      populateSelect(testerSelect, 'All testers', testers, testerInput.value);
-    };
-
     const scanRenderedRows = () => {
       [...tableBody.rows].forEach((tr) => {
         const cells = [...tr.cells];
-        if (cells.length < 6) return;
+        const productArea = tr.querySelector('[data-column="productArea"]');
+        if (!productArea) return;
         const id = cells[1].textContent.trim();
         if (!id) return;
         const checkbox = cells[0].querySelector('input[type="checkbox"]');
         rowCatalog.set(id, {
           testCaseId: id,
-          title: cells[2].textContent.trim(),
-          status: cells[3].textContent.trim(),
-          productArea: cells[4].textContent.trim(),
-          tester: cells[5].textContent.trim() === 'Unassigned' ? '' : cells[5].textContent.trim(),
+          productArea: productArea.textContent.trim(),
         });
         if (checkbox?.checked) selectedIds.add(id);
         else selectedIds.delete(id);
       });
-      syncDropdownOptions();
     };
 
     const observer = new MutationObserver(scanRenderedRows);
     observer.observe(tableBody, { childList: true });
     scanRenderedRows();
-
-    productSelect.addEventListener('change', () => {
-      productInput.value = productSelect.value;
-      productInput.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    testerSelect.addEventListener('change', () => {
-      testerInput.value = testerSelect.value;
-      testerInput.dispatchEvent(new Event('input', { bubbles: true }));
-    });
 
     tableBody.addEventListener('change', (event) => {
       const checkbox = event.target.closest?.('.planner-case-checkbox');
@@ -246,8 +192,6 @@
       selectedIds.clear();
       generatedPlaylists = [];
       currentPreviewIndex = 0;
-      productSelect.value = '';
-      testerSelect.value = '';
     }, true);
 
     const renderPreview = () => {

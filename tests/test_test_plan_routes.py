@@ -185,7 +185,7 @@ def test_pagination_order_titles_and_config(config, monkeypatch):
     assert all(call.kwargs['headers'] == client.headers for call in calls)
     assert set(rows[0]) == {
         'testCaseId', 'testPointId', 'title', 'outcome', 'outcomeKnown', 'tester', 'testerId',
-        'testerKnown', 'configurationId', 'configuration', 'configurationKnown', 'order',
+        'testerKnown', 'testerEmail', 'configurationId', 'configuration', 'configurationKnown', 'order',
     }
 
 
@@ -674,6 +674,15 @@ def test_tester_mapping_requires_point_identity_not_case_owner(config, tester, k
     assert actual['testerKnown'] is known
     assert actual['tester'] == label
     assert actual['tester'] not in ('Case owner', 'Last executor')
+
+
+def test_point_tester_includes_email_when_already_returned_by_ado(config):
+    raw = server_point()
+    raw["tester"] = {"id": GUID, "displayName": "Example Tester", "uniqueName": "tester@example.test"}
+    point = AdoClient(config)._format_test_points([raw], {}, resolve_titles=False)[0]
+    assert point["tester"] == "Example Tester"
+    assert point["testerId"] == GUID
+    assert point["testerEmail"] == "tester@example.test"
 
 
 def test_assignment_reuses_and_closes_one_http_session(config, monkeypatch):

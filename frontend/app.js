@@ -196,6 +196,7 @@ window.TestSuiteState = (() => {
           return update ? { ...point,
             tester: update.testerKnown === false ? point.tester : update.tester,
             testerId: update.testerKnown === false ? point.testerId : update.testerId,
+            testerEmail: update.testerKnown === false ? point.testerEmail : update.testerEmail,
             testerKnown: update.testerKnown,
             outcome: update.outcomeKnown === false ? point.outcome : update.outcome,
             configurationId: update.configurationKnown === false ? point.configurationId : update.configurationId,

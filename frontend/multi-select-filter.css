@@ -1,0 +1,72 @@
+button.multi-filter-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 5px 8px;
+  min-height: 30px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font: inherit;
+  font-weight: 400;
+  text-align: left;
+}
+.multi-filter-trigger span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.multi-filter-trigger::after {
+  content: '';
+  flex: none;
+  border: 4px solid transparent;
+  border-top-color: currentColor;
+  transform: translateY(2px);
+}
+.multi-filter-trigger[aria-expanded="true"]::after {
+  transform: rotate(180deg) translateY(2px);
+}
+button.multi-filter-trigger.active { border-color: var(--accent); }
+.multi-filter-trigger:focus-visible,
+.multi-filter-menu :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.planner-filter-row button.multi-filter-trigger { padding: 7px 8px; font-size: 13px; }
+
+.multi-filter-menu {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: auto;
+  padding: 8px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 5px 16px rgb(0 0 0 / 16%);
+  font-size: 13px;
+}
+.multi-filter-menu > input { width: 100%; min-width: 0; flex: none; }
+.multi-filter-menu label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px;
+  overflow-wrap: anywhere;
+}
+.multi-filter-menu label[hidden] { display: none; }
+.multi-filter-menu input[type="checkbox"] { width: auto; flex: none; margin: 0; accent-color: var(--accent); }
+.multi-filter-options {
+  overflow-y: auto;
+  border-block: 1px solid var(--border);
+}
+.multi-filter-options p { margin: 6px 4px; color: var(--muted); }
+.multi-filter-actions { display: flex; flex: none; justify-content: space-between; gap: 6px; }
+.multi-filter-actions button { padding: 4px 7px; font-size: inherit; }
