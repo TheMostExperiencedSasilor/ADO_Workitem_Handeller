@@ -183,6 +183,7 @@
     update();
     return {
       trigger, activeValues, close,
+      activeLabels: () => [...activeValues()].map(value => options.get(value).label),
       matches: value => !selected.size || selected.size === options.size || selected.has(value),
       clear() { close(); selected = new Set(); update(); },
       setOptions(entries) {

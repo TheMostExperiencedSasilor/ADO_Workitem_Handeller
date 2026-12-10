@@ -4,6 +4,7 @@
   if (!panel) return;
   const M = window.RegressionTrackerModel;
   const MultiFilter = window.MultiSelectFilter;
+  const pageContext = window.AiPageContext;
   panel.innerHTML = `
     <h2>Result Tracker</h2>
     <p class="mini-status">Edits to results and investigation fields are saved locally.</p>
@@ -34,7 +35,6 @@
     <div id="rtLoading" class="tc-loading" role="progressbar" aria-label="Loading Result Tracker" hidden><span></span></div>
     <p id="rtStatus" class="mini-status" role="status" aria-live="polite">Paste a Test Plan URL to load its suite using your ADO setup.</p>
     <details id="rtWarnings" hidden><summary>Mapping information</summary><ul id="rtWarningList"></ul></details>
-    <p id="rtCount" class="mini-status"></p>
     <section class="rt-round-summary" aria-labelledby="rtRoundSummaryHeading">
       <div><h3 id="rtRoundSummaryHeading">Outcome counts by round</h3>
         <p class="mini-status">Counts cover all test points/configurations, regardless of filters or pagination.</p></div>
@@ -45,6 +45,7 @@
         <div id="rtRoundChart" class="rt-round-chart" role="img" aria-label="Outcome distribution by round"></div>
       </div>
     </section>
+    <p id="rtCount" class="mini-status" role="status"></p>
     <div class="rt-table-wrap" tabindex="0" role="region" aria-label="Regression results">
       <table class="rt-table"><caption class="visually-hidden">Regression results, separate identities for each test point and configuration</caption>
         <thead id="rtHeaders"></thead><tbody id="rtRows"></tbody></table>
@@ -124,6 +125,8 @@
   let context = null, adoRows = [], normalized = [], filtered = [], filters = {}, sort = null, page = 1;
   let generation = 0, busy = false, saving = false, exporting = false, loaded = false;
   let editingRow = null, detailGeneration = 0;
+  let dataError = false, statistics = null, pagination = null, roundOutcomes = null;
+  let effectiveFilters = {}, effectiveSort = null, adoSessionGeneration;
   let editingBusy = false;
   let outcomeEditors = [];
   let suiteScope = null, cycles = [], requestedUrl = '';
@@ -150,6 +153,11 @@
   const urlChanged = () => Boolean(suiteScope && $('rtSuiteUrl').value.trim() !== suiteScope.url);
   function controls() {
     $('rtLoading').hidden = !busy;
+    const count = $('rtCount');
+    const countLabel = loaded && statistics ? pageContext.countText(statistics) : busy ? 'Loading test cases…'
+      : dataError ? 'Test cases unavailable' : suiteScope ? 'Choose a regression cycle' : 'No test suite loaded';
+    if (count.textContent !== countLabel) count.textContent = countLabel;
+    pageContext.notify();
     $('rtSuiteUrl').disabled = saving;
     $('rtLoadSuiteButton').disabled = saving || (busy && $('rtSuiteUrl').value.trim() === requestedUrl);
     $('rtManageCycles').disabled = !suiteScope || busy || saving || urlChanged();
@@ -175,6 +183,8 @@
   }
   function reset() {
     generation++; context = null; adoRows = []; normalized = []; filtered = []; loaded = false; busy = false; page = 1;
+    dataError = false; effectiveFilters = {}; effectiveSort = null;
+    statistics = pagination = roundOutcomes = null;
     clearFilters(); refreshFilterOptions(); sort = null; detailGeneration++;
     csvFiles = []; selectedFile = null;
     for (const id of ['rtEditDialog', 'rtExecutionDialog', 'rtNewDialog', 'rtSyncDialog', 'rtImportDialog']) $(id).close();
@@ -207,13 +217,15 @@
       const data = await request('/load-suite', { method: 'POST', body: body({ url }) });
       if (token !== generation) return;
       if (url !== $('rtSuiteUrl').value.trim()) { message('rtStatus', 'URL changed. Click Load Test Suite again.'); return; }
-      suiteScope = { planId: data.planId, suiteId: data.suiteId, suiteName: data.suiteName, url };
+      suiteScope = { planId: data.planId, planName: data.planName, suiteId: data.suiteId, suiteName: data.suiteName, url };
+      adoSessionGeneration = data.sessionGeneration;
       cycles = data.contexts;
       const selected = cycles.find(cycle => cycle.id === previousId) || (cycles.length === 1 ? cycles[0] : null);
       if (selected) { context = selected; loadMappings(); renderScope(); await refresh(token); }
       else { renderScope(); message('rtStatus', 'Suite loaded. Choose a saved regression cycle.'); openCycles(); }
-    } catch (error) { if (token === generation) message('rtStatus', error.message, true); }
-    finally { if (token === generation) { busy = false; controls(); } }
+    } catch (error) {
+      if (token === generation) { dataError = true; message('rtStatus', error.message, true); }
+    } finally { if (token === generation) { busy = false; controls(); } }
   }
   $('rtSuiteForm').addEventListener('submit', loadSuite);
   $('rtSuiteUrl').addEventListener('input', () => {
@@ -235,23 +247,27 @@
       const data = await request('/contexts/' + id);
       if (token !== generation) return;
       context = data; loadMappings(); renderScope(); await refresh(token);
-    } catch (error) { if (token === generation) message('rtStatus', error.message, true); }
-    finally { if (token === generation) { busy = false; controls(); } }
+    } catch (error) {
+      if (token === generation) { dataError = true; message('rtStatus', error.message, true); }
+    } finally { if (token === generation) { busy = false; controls(); } }
   }
   async function refresh(token = ++generation) {
     if (!context) return;
-    busy = true; loaded = false; adoRows = []; normalized = []; filtered = []; render();
+    busy = true; loaded = false; dataError = false; adoRows = []; normalized = []; filtered = []; render();
     $('rtWarnings').hidden = true;
     message('rtStatus', 'Loading test suite metadata and saved snapshots (preserving legacy results on first load)...');
     try {
       const data = await request(`/contexts/${context.id}/data`);
       if (token !== generation) return;
       context = { ...data.context, baseUrl: data.baseUrl };
+      adoSessionGeneration = data.sessionGeneration ?? adoSessionGeneration;
       adoRows = data.rows; loaded = true; loadMappings(); renderScope(); recompute();
       $('rtWarningList').replaceChildren(...data.warnings.map(text => node('li', text)));
       $('rtWarnings').hidden = !data.warnings.length;
       message('rtStatus', adoRows.length ? 'Tracker loaded. Investigation information is saved locally.' : 'This suite contains no test cases.');
-    } catch (error) { if (token === generation) message('rtStatus', 'ADO retrieval failed: ' + error.message, true); }
+    } catch (error) {
+      if (token === generation) { dataError = true; loaded = false; message('rtStatus', 'ADO retrieval failed: ' + error.message, true); }
+    }
     finally { if (token === generation) { busy = false; controls(); } }
   }
   $('rtRefresh').onclick = () => refresh();
@@ -471,13 +487,18 @@
       const values = control.activeValues();
       if (values.size) active[key] = { values };
     }
-    filtered = M.process(normalized, active, sort, context?.showRound3);
+    if (!context?.showRound3) delete active.round3;
+    effectiveFilters = active;
+    effectiveSort = sort?.key === 'round3' && !context?.showRound3 ? null : sort;
+    filtered = M.process(normalized, effectiveFilters, effectiveSort);
+    statistics = pageContext.caseCounts(normalized, filtered, row => row.id);
     render();
   }
   function resort() { page = 1; applyView(); }
   function renderRoundSummary() {
     const counts = M.roundOutcomeCounts(normalized);
     const stages = M.roundStages.filter(stage => stage !== 'round3' || context?.showRound3);
+    roundOutcomes = Object.fromEntries(stages.map(stage => [stage, counts[stage]]));
     const body = $('rtRoundCounts');
     const chart = $('rtRoundChart');
     body.replaceChildren(); chart.replaceChildren();
@@ -662,8 +683,10 @@
       td.colSpan = columns.length; tr.append(td); fragment.append(tr);
     }
     $('rtRows').replaceChildren(fragment);
-    const totalCases = new Set(normalized.map(row => row.id)).size, matchedCases = new Set(filtered.map(row => row.id)).size;
-    $('rtCount').textContent = `Showing ${matchedCases} of ${totalCases} test cases (${filtered.length} of ${normalized.length} test points/configurations)`;
+    pagination = {
+      currentPage: result.total ? page : 0, pageSize: pageSize(), totalPages: result.total,
+      visibleTestCases: new Set(result.rows.map(row => row.id)).size, visibleTestPoints: result.rows.length,
+    };
     $('rtPageInfo').textContent = `Page ${result.total ? page : 0} of ${result.total}`;
     $('rtPage').value = result.total ? page : ''; $('rtPage').max = result.total;
     $('rtFirst').disabled = $('rtPrev').disabled = page <= 1;
@@ -850,9 +873,13 @@
   };
   // Every connection attempt changes the access scope, even for the same project.
   // Discard only ADO cache; persisted cycles remain in backend storage.
-  $('connectAdoButton')?.addEventListener('click', () => {
-    suiteScope = null; cycles = []; reset(); renderScope();
+  const clearTrackerScope = () => {
+    suiteScope = null; adoSessionGeneration = undefined; cycles = []; reset(); renderScope();
     message('rtStatus', 'ADO connection changed. Load the Test Plan URL again.');
+  };
+  $('connectAdoButton')?.addEventListener('click', clearTrackerScope);
+  window.addEventListener('ado-connection-changed', event => {
+    if (!event.detail.connected && (suiteScope || busy)) clearTrackerScope();
   });
   window.addEventListener('beforeunload', event => {
     if ($('rtEditDialog').open) { event.preventDefault(); event.returnValue = ''; }
@@ -870,6 +897,30 @@
       id: `rtFilter-${key}`, label: `Filter ${label}`, allLabel: 'All statuses', onChange: resort,
     }));
   }
+  pageContext.register('regressionTrackerPanel', () => {
+    const dataState = loaded ? 'loaded' : busy ? 'loading' : dataError ? 'error'
+      : suiteScope ? 'awaitingCycle' : 'unloaded';
+    const snapshot = { dataState, datasetKey: generation, adoSessionGeneration };
+    if (dataState === 'awaitingCycle' || dataState === 'loaded') {
+      snapshot.testPlan = { id: suiteScope.planId, name: suiteScope.planName };
+      snapshot.testSuite = { id: suiteScope.suiteId, name: suiteScope.suiteName };
+    }
+    if (dataState !== 'loaded') return snapshot;
+    const active = {};
+    for (const [key, filter] of Object.entries(effectiveFilters)) {
+      if (filter.values) active[key] = pageContext.limitList('values', categoricalFilters.get(key).activeLabels(), 12);
+      else if (filter.text.trim() || !['contains', 'exact'].includes(filter.mode)) {
+        active[key] = { text: filter.text.trim(), mode: filter.mode };
+      }
+    }
+    const { visibleTestCases, visibleTestPoints, ...pages } = pagination;
+    return {
+      ...snapshot,
+      regressionCycle: { name: context.name },
+      statistics: { ...statistics, visibleTestCases, visibleTestPoints, outcomeScope: 'all test points' },
+      pagination: pages, roundOutcomes, filters: active, sorting: effectiveSort,
+    };
+  });
   refreshFilterOptions();
   render();
 })();

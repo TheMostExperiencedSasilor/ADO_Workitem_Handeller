@@ -10,7 +10,7 @@ Only non-secret ADO organization/project settings are persisted. Legacy `ADO_PAT
 
 The browser sends entered credentials to the local Flask backend. This is a local single-user app with process-wide connections, like the existing ADO session. Do not expose its setup/chat APIs publicly. A browser refresh clears the conversation but leaves the running backend's connection available until disconnect/termination.
 
-The Copilot runtime uses a temporary base/working directory, disables config discovery, skills, session storage, and built-in tools, rejects permission requests, and deletes its temporary session after a turn. Only explicitly attached work-item fields are sent to Copilot, alongside the question and bounded conversation transcript. ADO credentials are not included in prompts.
+The Copilot runtime uses a temporary base/working directory, disables config discovery, skills, session storage, and built-in tools, rejects permission requests, and deletes its temporary session after a turn. When the user sends a chat message, Copilot receives the question, bounded conversation transcript, allowlisted current-page context, and any manually attached work-item fields. The current-page snapshot may include descriptions and steps for the open work item. It excludes connection settings and credentials. The backend checks the source ADO session before using scoped page data.
 
 ## Why Backend-Only Tokens Matter
 

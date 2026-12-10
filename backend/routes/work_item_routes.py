@@ -3,7 +3,7 @@ from functools import wraps
 import requests
 from flask import Blueprint, jsonify, request
 
-from services.ado_session import NOT_CONNECTED_MESSAGE, get_ado_client
+from services.ado_session import NOT_CONNECTED_MESSAGE, ado_session_generation, get_ado_client
 from services.post_development_bug_browser import PostDevelopmentBugBrowser
 from services.test_case_browser import TestCaseBrowser, positive_id, search_options
 
@@ -51,6 +51,14 @@ test_case_errors = work_item_errors("Test Case", "Work Items read and Test Manag
 post_development_bug_errors = work_item_errors("Post Development Bug", "Work Items read")
 
 
+def scoped_detail(browser_type, item_id):
+    generation = ado_session_generation()
+    data = browser_type(get_ado_client()).detail(positive_id(item_id))
+    if generation != ado_session_generation():
+        return jsonify(error="ADO connection changed. Open the work item again."), 409
+    return jsonify({**data, "sessionGeneration": generation})
+
+
 @work_items_bp.post("/test-cases/search")
 @test_case_errors
 def search_test_cases():
@@ -61,7 +69,7 @@ def search_test_cases():
 @work_items_bp.get("/test-cases/<int:case_id>")
 @test_case_errors
 def read_test_case(case_id):
-    return jsonify(TestCaseBrowser(get_ado_client()).detail(positive_id(case_id)))
+    return scoped_detail(TestCaseBrowser, case_id)
 
 
 @work_items_bp.get("/test-cases/<int:case_id>/history")
@@ -89,7 +97,7 @@ def search_post_development_bugs():
 @work_items_bp.get("/post-development-bugs/<int:item_id>")
 @post_development_bug_errors
 def read_post_development_bug(item_id):
-    return jsonify(PostDevelopmentBugBrowser(get_ado_client()).detail(positive_id(item_id)))
+    return scoped_detail(PostDevelopmentBugBrowser, item_id)
 
 
 @work_items_bp.get("/post-development-bugs/<int:item_id>/modification-history")

@@ -53,7 +53,7 @@ const browserTest = (name, run) => test(name, { skip: !chromium && 'Enable real-
     if (url === '/api/chat') return mocks.chat(route);
     if (url === '/api/chat/rewrite-test-steps') return mocks.rewrite(route);
     if (url === '/api/chat/status') return route.fulfill({ json: {
-      connected: true, models: [{ id: 'luna', name: 'Luna' }, { id: 'other', name: 'Other' }],
+      connected: true,
     } });
     if (url.includes('/post-development-bugs/')) return mocks.bug(route);
     if (url.endsWith('/modification-history')) return mocks.modifications(route);
@@ -188,10 +188,10 @@ browserTest('row copy is hover and keyboard accessible, and the modal traps focu
   assert.equal(await all.evaluate((node) => node === document.activeElement), true);
 });
 
-browserTest('AI failures preserve edits, retries use the selected model, and drafts reset independently', async ({ page, calls, mocks }) => {
+browserTest('AI failures preserve edits, retries use the shared Auto policy, and drafts reset independently', async ({ page, calls, mocks }) => {
   mocks.steps = mocks.steps.slice(0, 2);
   await selectCase(page);
-  await page.evaluate(() => { document.getElementById('chatModel').value = 'other'; });
+  assert.equal(await page.locator('#chatModel').count(), 0);
   await page.getByRole('button', { name: 'Copy All Steps' }).click();
   const dialog = page.getByRole('dialog', { name: 'Copy Test Steps' });
   const edit = dialog.getByRole('textbox');
@@ -213,7 +213,7 @@ browserTest('AI failures preserve edits, retries use the selected model, and dra
   let accept;
   mocks.rewrite = async (route) => {
     const payload = route.request().postDataJSON();
-    assert.equal(payload.model, 'other');
+    assert.equal(payload.model, undefined);
     assert.equal(payload.steps.length, 2);
     assert.match(payload.steps[0].action, /^Open <LNG Section>/);
     await new Promise((resolve) => { accept = resolve; });
@@ -506,12 +506,12 @@ browserTest('searches Post Development Bugs and opens their modification history
   await bug.getByText('This bug has no links.').waitFor();
 });
 
-browserTest('Current Work Item follows the visible item and keeps conversation context scoped', async ({ page, mocks }) => {
+browserTest('Automatic page context follows the visible item and keeps conversation context scoped', async ({ page, mocks }) => {
   const prompts = [];
   mocks.chat = (route) => {
     const prompt = route.request().postDataJSON();
     prompts.push(prompt);
-    return route.fulfill({ json: { answer: `Draft ${prompts.length}`, contextIds: [Number(prompt.currentWorkItemId || prompt.ids[0])] } });
+    return route.fulfill({ json: { answer: `Draft ${prompts.length}`, contextIds: prompt.ids.map(Number) } });
   };
   mocks.bug = (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -525,11 +525,10 @@ browserTest('Current Work Item follows the visible item and keeps conversation c
   const send = chat.getByRole('button', { name: 'Send', exact: true });
   const prompt = chat.getByRole('textbox', { name: 'Your question' });
   const manual = chat.getByRole('textbox', { name: /Attach ADO work-item IDs/ });
-  assert.equal(await current.isChecked(), false);
-  assert.match(await chat.locator('#chatCurrentWorkItemHint').innerText(), /#11 · Test case 11/);
+  assert.equal(await current.count(), 0);
+  assert.match(await chat.locator('#chatPageContext').innerText(), /Work Items \/ Test Case.*#11/);
   await manual.fill('99');
-  await current.check();
-  assert.equal(await manual.isVisible(), false);
+  assert.equal(await manual.isVisible(), true);
 
   async function ask(question, count) {
     await prompt.fill(question);
@@ -537,31 +536,31 @@ browserTest('Current Work Item follows the visible item and keeps conversation c
     await chat.getByText(`Draft ${count}`, { exact: true }).waitFor();
   }
   await ask('Review the current steps', 1);
-  assert.equal(prompts[0].currentWorkItemId, '11');
-  assert.equal(prompts[0].ids, undefined);
+  assert.equal(prompts[0].pageContext.workItem.id, 11);
+  assert.deepEqual(prompts[0].ids, ['99']);
   await ask('Make the draft shorter', 2);
   assert.equal(prompts[1].history.length, 2);
 
   await page.locator('[data-work-tab="post-development-bug"]').click();
   await prompt.fill('Now summarize this bug');
-  assert.equal(await send.isDisabled(), true);
-  assert.match(await chat.locator('#chatCurrentWorkItemHint').innerText(), /Open a work item/);
+  assert.equal(await send.isDisabled(), false);
+  assert.match(await chat.locator('#chatPageContext').innerText(), /Work Items \/ Post Development Bug/);
   const bugPage = page.locator('[data-work-page="post-development-bug"]');
   const bugSearch = bugPage.getByRole('searchbox', { name: 'Search value' });
   await bugSearch.fill('42');
   await bugSearch.press('Enter');
   await bugPage.getByRole('radio', { name: /Select post development bug 42/ }).check();
-  await chat.getByText('#42 · Flowsheet bug', { exact: true }).waitFor();
+  await chat.getByText(/Current context.*#42/).waitFor();
   await ask('Now summarize this bug', 3);
-  assert.equal(prompts[2].currentWorkItemId, '42');
+  assert.equal(prompts[2].pageContext.workItem.id, 42);
   assert.deepEqual(prompts[2].history, []);
 
   await page.getByRole('tab', { name: 'Setup', exact: true }).click();
   await prompt.fill('Question with an explicit ID');
-  assert.equal(await send.isDisabled(), true);
-  await current.uncheck();
+  assert.equal(await send.isDisabled(), false);
   assert.equal(await manual.inputValue(), '99');
   await ask('Question with an explicit ID', 4);
   assert.deepEqual(prompts[3].ids, ['99']);
   assert.deepEqual(prompts[3].history, []);
+  assert.equal(prompts[3].pageContext.workItem, undefined);
 });

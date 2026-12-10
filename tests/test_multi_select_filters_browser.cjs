@@ -384,7 +384,7 @@ test('Planner generates and downloads Silk4Net XML from the selected work items'
     await selectCase(32054).check();
     await selectCase(32056).check();
     await filter.fill('Case 32055');
-    await awaitMatch(page, '#plannerFilterStatusText', 'Showing 2 of 5');
+    await awaitMatch(page, '#plannerFilterStatusText', 'Showing 1 of 4 test cases (2 of 5 test points)');
     await framework.selectOption('uft');
     await generate.click();
     await preview.click();
@@ -458,5 +458,110 @@ test('Silk4Net generation handles selections of 1, 10, 100, 500 and 1,000 cases'
       assert.deepEqual(result.names, Array.from({ length: count }, (_, i) =>
         `AHProject.TestCases.ProductTestCase.VSTS${i + 1}`));
       t.diagnostic(`${count} case(s): ${result.ms.toFixed(1)} ms for validation and generation`);
+    }
+  });
+
+test('AI receives the live table counts and refreshes context across selection, paging and suite changes',
+  { skip: !browserEnabled && 'Enable real-browser tests with RUN_BROWSER_TESTS=1' }, async t => {
+    const { chromium } = require('playwright');
+    const server = await serveFrontend();
+    t.after(() => server.close());
+    const browser = await chromium.launch({ executablePath: process.env.TEST_CHROMIUM_PATH });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1500, height: 1050 } });
+    page.setDefaultTimeout(6000);
+    const prompts = [];
+    let completeLoad;
+    await page.route('**/api/**', async route => {
+      const request = route.request(), path = new URL(request.url()).pathname;
+      let json = { status: 'ok' };
+      if (path === '/api/setup/status') json = { adoConnected: true, sessionGeneration: 7 };
+      if (path === '/api/chat/status') json = { connected: true };
+      if (path === '/api/chat') {
+        prompts.push(request.postDataJSON());
+        json = { answer: `Mock reply ${prompts.length}`, contextIds: [] };
+      }
+      if (path === '/api/test-plans/read-suite') {
+        const id = Number(new URL(request.postDataJSON().url).searchParams.get('suiteId'));
+        if (id !== 3) await new Promise(resolve => { completeLoad = resolve; });
+        json = { planId: 2, planName: 'Release Plan', suiteId: id, suiteName: `Suite ${id}`,
+          sessionGeneration: 7, testPoints: id === 3 ? points : [] };
+      }
+      if (path === '/api/work-items/read') json = { workItems };
+      if (path === '/api/result-tracker/load-suite') json = { planId: 2, suiteId: 3, suiteName: 'Suite 3',
+        sessionGeneration: 7, contexts: [cycle] };
+      if (path === '/api/result-tracker/contexts/one/data') json = {
+        context: cycle, rows, warnings: [], sessionGeneration: 7, baseUrl: 'https://dev.azure.com/example/project',
+      };
+      await route.fulfill({ json });
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.locator('#main-tab-1').click();
+    await page.locator('#testResultsPlannerTab').click();
+    await page.locator('#chatToggle').click();
+    const ask = async message => {
+      const turn = prompts.length + 1;
+      await page.locator('#chatInput').fill(message);
+      await page.locator('#chatSend').click();
+      await page.locator('#chatMessages').getByText(`Mock reply ${turn}`, { exact: true }).waitFor();
+      return prompts.at(-1);
+    };
+    const first = await ask('How many cases are there?');
+    assert.equal(first.pageContext.dataState, 'unloaded');
+    assert.equal(first.pageContext.statistics, undefined);
+
+    await page.locator('#plannerTestPlanUrl').fill(suiteUrl);
+    await page.locator('#plannerLoadSuiteButton').click();
+    await awaitMatch(page, '#plannerFilterStatusText', 'Showing 84 of 84');
+    await page.locator('#plannerSelectModeButton').click();
+    await page.locator('#plannerRows input').first().check();
+    await page.locator('#plannerFilterTitle').fill('Dynamics');
+    await awaitMatch(page, '#plannerFilterStatusText', 'Showing 2 of 84 test cases');
+    assert.equal(await page.locator('#plannerFilterStatusText').isVisible(), true);
+    const selected = await ask('Count the selected and filtered cases.');
+    assert.equal(selected.pageContext.statistics.selectedTestCases, 1);
+    assert.equal(selected.pageContext.statistics.filteredTestCases, 2);
+    assert.equal(selected.pageContext.filters.title.text, 'Dynamics');
+    if (screenshotDir) {
+      await page.screenshot({ path: `${screenshotDir}/planner-page-context.jpg`, quality: 82 });
+    }
+    await page.locator('#plannerUnselectAllButton').click();
+    const cleared = await ask('How many are selected now?');
+    assert.equal(cleared.pageContext.statistics.selectedTestCases, 0);
+    assert.equal(cleared.pageContext.statistics.filteredTestCases, 2);
+    assert.equal(cleared.history.length, 2);
+    await page.locator('#plannerClearFiltersButton').click();
+    await awaitMatch(page, '#plannerFilterStatusText', 'Showing 84 of 84 test cases');
+
+    await page.locator('#plannerTestPlanUrl').fill(suiteUrl.replace('suiteId=3', 'suiteId=4'));
+    await page.locator('#plannerLoadSuiteButton').click();
+    const loading = await ask('Any results in the next suite?');
+    assert.equal(loading.pageContext.dataState, 'loading');
+    assert.equal(loading.pageContext.statistics, undefined);
+    assert.deepEqual(loading.history, []);
+    completeLoad();
+    await awaitMatch(page, '#plannerFilterStatusText', 'Showing 0 of 0 test cases');
+    const empty = await ask('How many cases in the new suite?');
+    assert.equal(empty.pageContext.testSuite.id, 4);
+    assert.equal(empty.pageContext.statistics.totalTestCases, 0);
+
+    await page.locator('#regressionTrackerTab').click();
+    await page.locator('#rtSuiteUrl').fill(suiteUrl);
+    await page.locator('#rtLoadSuiteButton').click();
+    await awaitMatch(page, '#rtCount', 'Showing 84 of 84 test cases');
+    await page.locator('#rtFilter-title').fill('Utility Area');
+    await awaitMatch(page, '#rtCount', 'Showing 78 of 84 test cases');
+    assert.equal(await page.locator('#rtCount').isVisible(), true);
+    await page.locator('#rtSize').selectOption('10');
+    await page.locator('#rtNext').click();
+    const tracker = await ask('What is showing on this page?');
+    assert.equal(tracker.pageContext.currentPage.tab, 'Result Tracker');
+    assert.equal(tracker.pageContext.statistics.filteredTestCases, 78);
+    assert.equal(tracker.pageContext.statistics.visibleTestCases, 10);
+    assert.equal(tracker.pageContext.pagination.currentPage, 2);
+    assert.deepEqual(tracker.history, []);
+    if (screenshotDir) {
+      await page.locator('#rtCount').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${screenshotDir}/tracker-page-context.jpg`, quality: 82 });
     }
   });

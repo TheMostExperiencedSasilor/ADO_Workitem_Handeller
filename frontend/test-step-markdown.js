@@ -113,5 +113,5 @@ const testStepMarkdown = (() => {
       && typeof row.expected === 'string' && row.expected.trim());
   }
 
-  return { parseHtml, prepare, table, validRewrite };
+  return { parseHtml, plainText, prepare, table, validRewrite };
 })();

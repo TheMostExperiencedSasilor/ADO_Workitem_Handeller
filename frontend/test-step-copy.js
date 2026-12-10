@@ -95,9 +95,8 @@ const testStepCopy = (() => {
   rewrite.addEventListener('click', async () => {
     const current = session;
     if (request || current.generated.ai || current.incomplete) return;
-    const model = $('chatModel').value;
-    if (!model) {
-      status('Connect to Copilot in Setup and select a Copilot model, then try again.', true);
+    if (!window.AiAssistant?.isConnected()) {
+      status('Connect to Copilot in Setup, then try again.', true);
       return;
     }
     const controller = new AbortController();
@@ -110,7 +109,7 @@ const testStepCopy = (() => {
       const data = await api('/api/chat/rewrite-test-steps', {
         method: 'POST',
         signal: controller.signal,
-        body: JSON.stringify({ model, steps: current.steps }),
+        body: JSON.stringify({ steps: current.steps }),
       });
       if (current !== session) return;
       if (!testStepMarkdown.validRewrite(data.steps, current.steps)) {

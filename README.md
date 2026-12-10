@@ -7,7 +7,7 @@ A lightweight Python + HTML/CSS/JavaScript assistant for Azure DevOps work items
 - Read Azure DevOps test case details through Test Planner using a Personal Access Token (PAT).
 - Work Items / Test Case supports ID/title search, one selected case, and Details, Automation, and execution History tabs.
 - Show page shells for Objective, Post Development Bug, User Story, Feature, and Task under Work Items.
-- Chat through GitHub Copilot using a session-only GitHub PAT, account-provided models, conversation history, and optional ADO work-item attachments.
+- Chat through GitHub Copilot using a session-only GitHub PAT, native Auto routing, current page context, and optional ADO work-item attachments.
 - Test Results workspace with Summary, Test Planner, Result Logger, Result Tracker, and Charts.
 - Test Planner can select ADO test cases and generate Visual Studio UFT `.playlist` files directly in the web app.
 - Test Planner can assign or reassign the actual Azure DevOps Test Point tester for one or multiple selected points.
@@ -152,13 +152,15 @@ Python **3.11+** is required. Relaunch after pulling the changes; the launcher i
 
 1. In **Setup → AI Assistant · GitHub Copilot**, enter a fine-grained GitHub PAT with **Copilot Requests** permission. The account needs Copilot access; classic PATs are not supported. This is separate from the ADO PAT.
 2. Click **Connect to Copilot**. The first connection automatically downloads the SDK's pinned runtime; allow network access to GitHub releases. A progress indicator stays visible while connecting. No separate Copilot CLI or Node.js installation is needed for this SDK runtime.
-3. Open the floating **AI** button. Choose a model returned by your account. A Luna model is selected initially when available; otherwise the first available model is selected.
-4. Ask a question, or enter up to 20 comma/space-separated work-item IDs to attach their current ADO fields. Attachments require an active ADO connection. Only explicitly attached items are sent to Copilot.
-5. Continue with follow-up questions. The last 20 messages are retained in browser memory, and **New chat** clears the conversation and attachments. A browser refresh clears the conversation. **Disconnect AI** removes the backend's PAT; terminating the backend also removes it.
+3. Open the floating **AI** button. Copilot Auto routes each request. The context indicator shows the page currently available to the assistant.
+4. Ask about the current page or the work item you have open. You can also enter up to 20 comma/space-separated work-item IDs to attach their ADO fields. Manual attachments require an active ADO connection.
+5. Continue with follow-up questions. Up to 20 messages are retained in browser memory for follow-ups on the same page and dataset. **New chat** clears the conversation and attachments. A browser refresh clears the conversation. **Disconnect AI** removes the backend's PAT; terminating the backend also removes it.
 
-The assistant analyzes and drafts content for review. It has no shell, file, or ADO write tools. Copilot requests use your account's model access and usage allowance. The retired GitHub Models inference endpoint and old `AI_*` / `GITHUB_TOKEN` settings are no longer used by the assistant; remove legacy credentials from `.env` if present.
+The assistant analyzes and drafts content for review. It has no shell, file, or ADO write tools. Copilot requests use your account's Auto access and usage allowance. The retired GitHub Models inference endpoint and old `AI_*` / `GITHUB_TOKEN` settings are no longer used by the assistant; remove legacy credentials from `.env` if present.
 
-Authentication reference: [Copilot SDK authentication](https://github.com/github/copilot-sdk/blob/main/docs/auth/authenticate.md).
+The Test Planner and Result Tracker counters update as you filter. **Showing 65 of 100 test cases** counts the distinct matching cases across the loaded suite, including cases on later pages. A separate test-point count appears when configurations create multiple rows per case. Planner selection controls still operate on test points.
+
+[Copilot SDK authentication](https://github.com/github/copilot-sdk/blob/main/docs/auth/authenticate.md).
 
 Non-secret ADO settings may still be configured in `backend/.env`:
 
@@ -249,7 +251,7 @@ Select one radio button to load a case. Details shows description, preconditions
 
 Hover over a step or Tab to its copy icon to copy that row as Markdown. **Copy All Steps** opens an editable Markdown table containing the full procedure. **Copy** uses the active draft, including your edits. **Reset** restores the generated text for that version after confirmation.
 
-With Copilot connected in Setup, **AI-modification** uses the model selected in the AI assistant. It rewrites the source steps for automation preparation and flags missing acceptance criteria. The original and AI-modified drafts are independently editable. Review the draft against the source before using it. If ADO could not load part of the procedure, the available Markdown can still be copied and AI-modification is disabled. Closing a dialog during a rewrite discards the eventual response. This workflow reads Azure DevOps and keeps drafts in the open dialog.
+With Copilot connected in Setup, **AI-modification** uses Copilot Auto. It rewrites the source steps for automation preparation and flags missing acceptance criteria. The original and AI-modified drafts are independently editable. Review the draft against the source before using it. If ADO could not load part of the procedure, the available Markdown can still be copied and AI-modification is disabled. Closing a dialog during a rewrite discards the eventual response. This workflow reads Azure DevOps and keeps drafts in the open dialog.
 
 **History** loads execution results on demand using the Azure DevOps Test Results query API (`7.1-preview.2`), without an application date cutoff. It continues fetching older results in 50-row batches in the background. The table stays usable while results arrive, and the counts identify partial loading. Failed-result filters therefore reach older executions rather than stopping at the first batch. An interrupted load keeps existing rows and offers **Retry loading**; **Refresh history** starts again.
 
