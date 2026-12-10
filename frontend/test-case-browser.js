@@ -38,6 +38,13 @@ function initializeWorkItemBrowser(bugPage = null) {
     historyError: '', historyPageMessage: '', historyWarnings: new Set(), historyFilterError: '' };
   const pageSize = 10;
   let linksLoaded = false, linksLoading = false;
+  const pageContext = window.AiPageContext;
+  let itemContext = null, itemDataState = 'unloaded', itemView, adoSessionGeneration;
+  pageContext?.register(isBug ? 'post-development-bug' : 'test-case', () => ({
+    dataState: itemDataState, datasetKey: state.version,
+    view: itemContext ? itemView : undefined,
+    workItem: itemContext, adoSessionGeneration,
+  }));
   const tabs = [...(bugPage ? bugPage.querySelectorAll('[data-tc-tab]') : document.querySelectorAll('[data-tc-tab]:not([id^=pdb])'))];
   const text = (value) => {
     if (value == null || value === '') return '—';
@@ -96,6 +103,9 @@ function initializeWorkItemBrowser(bugPage = null) {
       tab.setAttribute('aria-selected', String(active)); tab.tabIndex = active ? 0 : -1;
       $(tab.dataset.tcTab).hidden = !active;
     });
+    const active = tabs.find(tab => tab.dataset.tcTab === panelId);
+    itemView = active?.getAttribute('aria-label') || active?.textContent.trim();
+    pageContext?.notify();
     if (activeRange?.panel !== panelId) closeCalendar(false);
     if (panelId === 'tcModHistory') modifications.load();
     if (panelId === 'tcLinks') loadLinks();
@@ -146,6 +156,10 @@ function initializeWorkItemBrowser(bugPage = null) {
   function clearSelection() {
     closeCalendar(false); modifications.reset();
     state.version++; state.selected = null;
+    itemContext = null;
+    itemDataState = 'unloaded';
+    adoSessionGeneration = undefined;
+    pageContext?.notify();
     $('tcSelected').hidden = true; $('tcDetailProgress').hidden = true;
     message('tcDetailStatus', '');
     if (isBug) {
@@ -309,20 +323,50 @@ function initializeWorkItemBrowser(bugPage = null) {
     section(planning, 'Planning', fieldList(planningFields));
     section(planning, 'Classification', fieldList(fields.filter((field) => ['System.State', 'System.Reason', 'System.AssignedTo', 'System.AreaPath', 'System.IterationPath', 'System.Tags'].includes(field.referenceName))));
     layout.append(main, planning); $('tcDetails').appendChild(layout);
-    $('tcSelected').dataset.currentWorkItemId = String(data.id);
-    $('tcSelected').dataset.currentWorkItemTitle = data.title;
+    if (pageContext) {
+      const plain = raw => raw ? testStepMarkdown.plainText(raw) : undefined;
+      const stepContext = testStepMarkdown.prepare((data.steps || []).slice(0, 20)).map(step => ({
+        step: step.step, action: step.action.slice(0, 280), expected: step.expected.slice(0, 280),
+      }));
+      itemContext = {
+        id: data.id, type: itemName, title: data.title,
+        state: value('State'), areaPath: value('AreaPath'), iterationPath: value('IterationPath'),
+        tags: value('Tags'), automationScriptName: value('Automation Script Name', 'AutomationScriptName'),
+        description: plain(value('Description'))?.slice(0, 1600),
+        ...(isBug ? {
+          reproSteps: plain(value('Repro Steps', 'Reproduction Steps'))?.slice(0, 1600),
+          resolution: plain(value('Resolution', 'Resolution Details'))?.slice(0, 1600),
+        } : {
+          preconditions: plain(value('PreConditions', 'Precondition', 'PreConditionsBlock'))?.slice(0, 1600),
+          steps: stepContext, stepsTotal: data.steps?.length || 0,
+        }),
+      };
+    }
+    adoSessionGeneration = data.sessionGeneration;
+    itemDataState = 'loaded';
     $('tcSelected').hidden = false;
     modifications.reset(data.id, fields);
     activateTab('tcDetails');
   }
+  window.addEventListener('ado-connection-changed', event => {
+    if (!event.detail.connected && state.selected != null) clearSelection();
+  });
   async function selectCase(id) {
     clearSelection(); state.selected = id; const version = state.version;
+    itemDataState = 'loading';
+    pageContext?.notify();
     renderResults(); $('tcDetailProgress').hidden = false; message('tcDetailStatus', `Loading ${itemName} ${id}…`);
     try {
       const data = await request(`${api}/${id}`);
       if (version !== state.version) return;
       renderCase(data); message('tcDetailStatus', data.warning || '');
-    } catch (error) { if (version === state.version) message('tcDetailStatus', error.message, true); }
+    } catch (error) {
+      if (version === state.version) {
+        itemDataState = 'error';
+        pageContext?.notify();
+        message('tcDetailStatus', error.message, true);
+      }
+    }
     finally { if (version === state.version) $('tcDetailProgress').hidden = true; }
   }
   const historyFilterIds = ['tcHistorySuite', 'tcHistoryPlan', 'tcHistoryOutcome', 'tcHistoryTester', 'tcHistoryFrom', 'tcHistoryTo'];

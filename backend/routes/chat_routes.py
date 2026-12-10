@@ -3,8 +3,9 @@ from threading import Lock
 
 from flask import Blueprint, jsonify, request
 
-from services.ado_session import get_ado_client
+from services.ado_session import ado_session_generation, get_ado_client
 from services.ai_client import AiClient, AiServiceError
+from services.ai_page_context import read_page_context
 from services.ai_session import ai_status, clear_ai_session, connect_ai_session, get_ai_session
 from services.test_case_browser import positive_id
 from services.test_step_rewrite import REWRITE_INSTRUCTIONS, read_rewrite_steps, validate_rewrite
@@ -44,13 +45,6 @@ def disconnect():
     return jsonify(ai_status())
 
 
-def selected_model(payload, session):
-    model = payload.get("model")
-    if not isinstance(model, str) or model not in {entry["id"] for entry in session.models}:
-        raise ValueError("Select an available Copilot model.")
-    return model
-
-
 @chat_bp.post("")
 def chat():
     payload = payload_object()
@@ -76,15 +70,23 @@ def chat():
     ):
         raise ValueError("Conversation history must contain up to 20 user/assistant messages of at most 16000 characters each.")
     current = get_ai_session()
-    model = selected_model(payload, current)
     history = [{"role": turn["role"], "content": turn["content"]} for turn in history]
     ids = list(dict.fromkeys(int(item) for item in ids))
+    generation = ado_session_generation()
     context = get_ado_client().read_work_items(ids) if ids else []
+    if ids and generation != ado_session_generation():
+        raise AiServiceError("ADO connection changed. Review your attachments and try again.", 409)
     if current_work_item is not None:
         context = [item for item in context if item.get("id") == current_work_item]
         if not context:
             raise AiServiceError("The current work item could not be read from Azure DevOps.", 404)
-    answer = AiClient(current.token).chat(message.strip(), model=model, history=history, context=context)
+    raw_page = payload.get("pageContext")
+    page_context = read_page_context(raw_page, generation)
+    source_generation = raw_page.get("adoSessionGeneration") if raw_page else None
+    if source_generation is not None and (type(source_generation) is not int or source_generation != generation):
+        history = []
+    answer = AiClient(current.token).chat(message.strip(), history=history, context=context,
+                                          page_context=page_context)
     return jsonify({"answer": answer, "contextIds": ids})
 
 
@@ -93,11 +95,10 @@ def rewrite_test_steps():
     payload = payload_object()
     steps = read_rewrite_steps(payload.get("steps"))
     current = get_ai_session()
-    model = selected_model(payload, current)
     if not _rewrite_lock.acquire(blocking=False):
         raise AiServiceError("A test steps rewrite is already running. Wait for it to finish, then try again.", 409)
     try:
-        answer = AiClient(current.token).rewrite_test_steps(steps, model=model, instructions=REWRITE_INSTRUCTIONS)
+        answer = AiClient(current.token).rewrite_test_steps(steps, instructions=REWRITE_INSTRUCTIONS)
         return jsonify({"steps": validate_rewrite(answer, steps)})
     finally:
         _rewrite_lock.release()

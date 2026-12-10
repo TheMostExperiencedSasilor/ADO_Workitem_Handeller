@@ -17,6 +17,10 @@
     planId: null,
     suiteId: null,
     suiteName: null,
+    planName: null,
+    dataState: 'unloaded',
+    datasetRevision: 0,
+    statistics: null,
     rows: [],
     visibleRows: [],
     selectedIds: new Set(),
@@ -236,15 +240,14 @@
         <button id="openPlaylistPreviewButton" type="button" class="secondary-button">Open Preview</button>
       </div>
 
+      <p class="mini-status planner-hint">Filters sit directly beneath each header. Select All / Unselect All act on the currently filtered rows.</p>
       <div class="planner-table-tools">
-        <span id="plannerFilterStatusText" class="mini-status" role="status"></span>
         <div>
           <button id="plannerClearFiltersButton" type="button" class="secondary-button">Clear Filters</button>
           <button id="plannerResetSizesButton" type="button" class="secondary-button">Reset Table Size</button>
         </div>
+        <span id="plannerFilterStatusText" class="mini-status" role="status"></span>
       </div>
-
-      <p class="mini-status planner-hint">Filters sit directly beneath each header. Select All / Unselect All act on the currently filtered rows.</p>
 
       <div class="test-suite-table-wrap planner-table-wrap" tabindex="0" role="region" aria-label="Test planner table">
         <table id="plannerTable" class="test-suite-table planner-table">
@@ -380,6 +383,7 @@
     title: plannerPanel.querySelector('#plannerFilterTitle'),
   };
   const MultiFilter = window.MultiSelectFilter;
+  const pageContext = window.AiPageContext;
   const addFilter = (name, label, allLabel, searchPlaceholder, summarize) => {
     const id = `plannerFilter${name}`;
     const filter = MultiFilter.create({ id, label: `Filter ${label}`, allLabel,
@@ -514,6 +518,7 @@
       || state.adoConnected !== true
       || state.sessionGeneration !== state.connectedGeneration;
     elements.selectedCount.textContent = `${state.selectedIds.size} selected`;
+    pageContext.notify();
     applyColumnWidths();
   };
 
@@ -593,9 +598,8 @@
     });
 
     elements.body.replaceChildren(fragment);
-    elements.filterStatusText.textContent = state.visibleRows.length
-      ? `Showing ${state.visibleRows.length} of ${state.rows.length} rows.`
-      : 'No test cases match the filters.';
+    state.statistics = pageContext.caseCounts(state.rows, state.visibleRows, row => String(row.testCaseId));
+    elements.filterStatusText.textContent = pageContext.countText(state.statistics);
     updateSelectionControls();
   };
 
@@ -652,18 +656,24 @@
     return byId;
   };
 
-  const renderSummary = () => {
+  const outcomeCounts = () => {
     const uniqueStatus = new Map();
     for (const row of state.rows) {
       const key = String(row.testCaseId);
       const existing = uniqueStatus.get(key);
       if (!existing || row.status === 'Failed' || (row.status === 'Passed' && existing === 'Active')) uniqueStatus.set(key, row.status);
     }
+    const counts = { Passed: 0, Active: 0, Failed: 0 };
+    for (const status of uniqueStatus.values()) counts[status]++;
+    return counts;
+  };
+  let outcomes = null;
+  const renderSummary = () => {
+    outcomes = outcomeCounts();
     const values = [
-      ['Test Plan', state.planId], ['Suite', `${state.suiteName} (${state.suiteId})`], ['Test Cases', uniqueStatus.size],
-      ['Passed', [...uniqueStatus.values()].filter((value) => value === 'Passed').length],
-      ['Active', [...uniqueStatus.values()].filter((value) => value === 'Active').length],
-      ['Failed', [...uniqueStatus.values()].filter((value) => value === 'Failed').length],
+      ['Test Plan', state.planId], ['Suite', `${state.suiteName} (${state.suiteId})`],
+      ['Test Cases', state.statistics.totalTestCases],
+      ...Object.entries(outcomes),
     ];
     const fragment = document.createDocumentFragment();
     for (const [label, value] of values) {
@@ -674,10 +684,51 @@
     elements.summary.replaceChildren(fragment);
   };
 
+  const contextSnapshot = () => {
+    const { dataState, datasetRevision: datasetKey, sessionGeneration: adoSessionGeneration } = state;
+    if (dataState !== 'loaded') return { dataState, datasetKey };
+    const selected = selectedPlaylistRows();
+    const selectedIds = [...new Set(selected.map(row => Number(row.testCaseId)))];
+    const matching = state.visibleRows.filter(row => state.selectedIds.has(pointSelectionKey(row)));
+    const active = {};
+    for (const [key, control] of Object.entries(filters)) {
+      if (control.value.trim()) active[key] = { text: control.value.trim() };
+    }
+    for (const [key, control] of Object.entries({
+      status: statusFilter, productFamily: familyFilter, productArea: areaFilter,
+      tester: testerFilter, automationTestTool: toolFilter,
+    })) {
+      const labels = control.activeLabels();
+      if (labels.length) active[key] = pageContext.limitList('values', labels, 12);
+    }
+    const framework = plannerPanel.querySelector('#plannerPlaylistFramework').value;
+    return {
+      dataState, datasetKey, adoSessionGeneration,
+      testPlan: { id: state.planId, name: state.planName },
+      testSuite: { id: state.suiteId, name: state.suiteName },
+      statistics: {
+        ...state.statistics,
+        selectedTestCases: selectedIds.length, selectedTestPoints: state.selectedIds.size,
+        selectedMatchingTestCases: new Set(matching.map(row => String(row.testCaseId))).size,
+        selectedMatchingTestPoints: matching.length,
+        visibleTestCases: state.statistics.filteredTestCases, visibleTestPoints: state.statistics.filteredTestPoints,
+        passed: outcomes?.Passed, active: outcomes?.Active, failed: outcomes?.Failed,
+        outcomeScope: 'all distinct test cases', selectionUnit: 'test points',
+      },
+      filters: active,
+      selection: pageContext.limitList('testCaseIds', selectedIds, 25),
+      playlist: { framework, status: window.TestPlannerPlaylist?.generationStatus?.() },
+    };
+  };
+  pageContext.register('testResultsPlannerPanel', contextSnapshot);
+
   elements.form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (elements.load.disabled || state.assignmentRunning) return;
 
+    const revision = ++state.datasetRevision;
+    state.dataState = 'loading';
+    state.planId = state.planName = state.suiteId = state.suiteName = state.sessionGeneration = null;
     elements.load.disabled = true;
     elements.results.hidden = true;
     elements.readyPanel.hidden = true;
@@ -691,18 +742,22 @@
     state.rowHeights.clear();
     window.dispatchEvent(new CustomEvent('planner-suite-loading'));
     setStatus('Loading test suite and planning fields…');
+    pageContext.notify();
     const url = elements.url.value.trim();
 
     try {
       const suite = await requestJson('/api/test-plans/read-suite', {
         method: 'POST', body: JSON.stringify({ url }),
       });
+      if (revision !== state.datasetRevision) return;
       if (!Array.isArray(suite.testPoints)) throw new Error('Invalid response from the backend.');
       window.TestResultsContext?.update(suite, url);
 
       const metadata = await loadWorkItemMetadata(suite.testPoints);
+      if (revision !== state.datasetRevision) return;
       state.loadedSuiteUrl = url;
       state.planId = suite.planId;
+      state.planName = suite.planName;
       state.suiteId = suite.suiteId;
       state.suiteName = suite.suiteName;
       state.sessionGeneration = suite.sessionGeneration;
@@ -730,13 +785,18 @@
       populateFilters();
       clearFilters();
       renderSummary();
+      state.dataState = 'loaded';
       elements.results.hidden = false;
+      pageContext.notify();
       setStatus(suite.message || 'Test suite loaded.');
       window.TestSuiteState?.publish('planner', suite);
     } catch (error) {
+      if (revision !== state.datasetRevision) return;
+      state.dataState = 'error';
       setStatus(error.message || 'Unable to load the test suite.', true);
+      pageContext.notify();
     } finally {
-      elements.load.disabled = false;
+      if (revision === state.datasetRevision) elements.load.disabled = false;
     }
   });
 
@@ -842,6 +902,26 @@
     elements.assignRecent.replaceChildren(optionFragment);
   };
 
+  const clearPlanningData = () => {
+    if (state.dataState === 'unloaded') return;
+    state.datasetRevision++;
+    state.dataState = 'unloaded';
+    state.planId = state.planName = state.suiteId = state.suiteName = state.sessionGeneration = null;
+    state.loadedSuiteUrl = null;
+    state.rows = [];
+    state.visibleRows = [];
+    state.selectedIds.clear();
+    state.selectionMode = false;
+    state.generatedPlaylist = '';
+    state.generatedMeta = null;
+    elements.load.disabled = false;
+    elements.results.hidden = true;
+    setStatus('Load a test suite for the current ADO connection.');
+    window.dispatchEvent(new CustomEvent('planner-suite-loading'));
+    notifySelectionChanged();
+    pageContext.notify();
+  };
+
   const checkAdoConnection = async () => {
     const sequence = ++connectionCheckSequence;
     try {
@@ -849,6 +929,8 @@
       const status = await response.json().catch(() => ({}));
       if (sequence !== connectionCheckSequence) return;
       state.adoConnected = response.ok && status.adoConnected === true;
+      if (state.sessionGeneration != null
+          && (!state.adoConnected || status.sessionGeneration !== state.sessionGeneration)) clearPlanningData();
       if (!state.adoConnected || state.connectedGeneration !== status.sessionGeneration) {
         state.connectedGeneration = status.sessionGeneration;
         recentTesters.clear();
@@ -872,6 +954,7 @@
     } else {
       connectionCheckSequence += 1;
       state.adoConnected = false;
+      clearPlanningData();
       recentTesters.clear();
       invalidateVerification();
       window.TestSuiteState?.clear();
@@ -1142,6 +1225,7 @@
     populateTesterFilter();
     renderRows();
     renderSummary();
+    pageContext.notify();
   });
 
   elements.openPreview.addEventListener('click', () => {

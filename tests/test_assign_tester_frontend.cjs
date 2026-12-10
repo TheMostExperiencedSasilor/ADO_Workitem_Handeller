@@ -61,7 +61,7 @@ async function loadPlanner() {
       observe(node) { node.observer = this.callback; }
     },
     document: {
-      querySelector: get, querySelectorAll() { return []; },
+      querySelector: get, querySelectorAll() { return []; }, addEventListener() {},
       createElement: element, createDocumentFragment() { return element('fragment'); },
       createTextNode(text) { return { textContent: text }; },
     },
@@ -79,7 +79,7 @@ async function loadPlanner() {
     },
   });
   get('#plannerColumns').children = Array.from({ length: 8 }, () => element('col'));
-  for (const file of ['multi-select-filter.js', 'app.js', 'test-results-context.js', 'test-planner.js', 'test-result-charts.js', 'test-results-summary.js']) {
+  for (const file of ['ai-page-context.js', 'multi-select-filter.js', 'app.js', 'test-results-context.js', 'test-planner.js', 'test-result-charts.js', 'test-results-summary.js']) {
     vm.runInContext(fs.readFileSync(`frontend/${file}`, 'utf8'), context);
   }
   await new Promise((resolve) => setImmediate(resolve));

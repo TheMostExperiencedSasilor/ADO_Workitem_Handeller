@@ -147,6 +147,8 @@
     let currentPreviewIndex = 0;
     let generation = 0;
     let playlistStatus = '';
+    let generating = false;
+    planner.generationStatus = () => generating ? 'generating' : generatedPlaylists.length ? 'ready' : 'idle';
 
     const variantSelect = document.createElement('select');
     variantSelect.id = 'playlistPreviewVariant';
@@ -165,6 +167,7 @@
 
     const resetPlaylist = () => {
       generation += 1;
+      generating = false;
       generatedPlaylists = [];
       currentPreviewIndex = 0;
       readyPanel.hidden = true;
@@ -218,6 +221,7 @@
       const request = ++generation;
       const silk4net = framework.value === 'silk4net';
       generateButton.disabled = true;
+      generating = true;
       readyPanel.hidden = true;
       generatedPlaylists = [];
       try {
@@ -262,7 +266,10 @@
         progressPanel.hidden = true;
         setPlannerStatus('Could not generate the playlist.', true);
       } finally {
-        if (request === generation) generateButton.disabled = !planner.hasPlaylistSelection();
+        if (request === generation) {
+          generating = false;
+          generateButton.disabled = !planner.hasPlaylistSelection();
+        }
       }
     }, true);
 

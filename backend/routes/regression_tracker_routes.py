@@ -2,10 +2,10 @@ from functools import wraps
 from urllib.parse import unquote, urlparse
 
 import requests
-from flask import Blueprint, current_app, jsonify, request, send_file
+from flask import Blueprint, current_app, g, jsonify, request, send_file
 
 from routes.test_plan_routes import parse_test_plan_url
-from services.ado_session import NOT_CONNECTED_MESSAGE, get_ado_client
+from services.ado_session import NOT_CONNECTED_MESSAGE, ado_session_generation, get_ado_client
 from services.regression_tracker import (PersistenceError, RevisionConflict, TrackerReader,
                                          TrackerStore, project_scope, validated_document)
 from services.regression_tracker_export import make_export
@@ -20,6 +20,7 @@ def guarded(function):
     @wraps(function)
     def call(*args, **kwargs):
         try:
+            g.tracker_ado_generation = ado_session_generation()
             client = get_ado_client()
             store = TrackerStore(current_app.config.get("RESULT_TRACKER_DB"))
             return function(client, store, project_scope(client), *args, **kwargs)
@@ -91,7 +92,12 @@ def load_suite(client, store, scope):
     name = data.get("name")
     if not isinstance(name, str) or not name.strip():
         raise ValueError("Azure DevOps returned an invalid Test Suite name.")
-    return jsonify(planId=plan_id, suiteId=suite_id, suiteName=name.strip(),
+    if g.tracker_ado_generation != ado_session_generation():
+        raise RevisionConflict("ADO connection changed. Reload the Test Suite.")
+    plan = data.get("plan")
+    plan_name = plan.get("name") if isinstance(plan, dict) else None
+    return jsonify(planId=plan_id, planName=plan_name, suiteId=suite_id, suiteName=name.strip(),
+                   sessionGeneration=g.tracker_ado_generation,
                    contexts=store.ensure_contexts(scope, plan_id, suite_id))
 
 
@@ -143,7 +149,9 @@ def tracker_data(client, store, scope, context_id):
         context["suiteKeys"] = [row["key"] for row in data["rows"]]
         context = store.save(scope, context_id, context["revision"], context)
     data["warnings"] = list(dict.fromkeys(data["warnings"] + context.get("migrationWarnings", [])))
-    return jsonify(context=context, **data)
+    if g.tracker_ado_generation != ado_session_generation():
+        raise RevisionConflict("ADO connection changed. Reload the Test Suite.")
+    return jsonify(context=context, sessionGeneration=g.tracker_ado_generation, **data)
 
 
 @regression_tracker_bp.post("/contexts/<context_id>/sync")

@@ -72,7 +72,6 @@
 
 /* The table already explains itself through its headers and filters. */
 #plannerTable caption,
-#plannerFilterStatusText,
 .planner-hint {
   display: none !important;
 }

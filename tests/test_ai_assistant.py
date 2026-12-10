@@ -13,8 +13,6 @@ import routes.chat_routes as routes
 from services.ai_client import AiClient, AiServiceError
 from services.ai_session import ai_status, clear_ai_session, get_ai_session
 
-MODELS = [{"id": "test-model", "name": "Test model"}]
-
 
 @pytest.fixture(autouse=True)
 def reset_session():
@@ -29,15 +27,15 @@ def browser():
 
 
 def connect(browser, monkeypatch):
-    monkeypatch.setattr(AiClient, "list_models", lambda self: MODELS)
+    monkeypatch.setattr(AiClient, "check_authentication", lambda self: None)
     return browser.post('/api/chat/connect', json={"token": "private-test-pat"})
 
 
 def test_connect_status_and_disconnect_keep_token_private(browser, monkeypatch):
     monkeypatch.setenv('GITHUB_TOKEN', 'legacy-token-not-used')
-    assert browser.get('/api/chat/status').json == {"connected": False, "models": []}
+    assert browser.get('/api/chat/status').json == {"connected": False}
     before_env = dict(__import__('os').environ)
-    assert connect(browser, monkeypatch).json == {"connected": True, "models": MODELS}
+    assert connect(browser, monkeypatch).json == {"connected": True}
     assert get_ai_session().token == 'private-test-pat'
     assert 'private-test-pat' not in repr(get_ai_session())
     assert 'private-test-pat' not in browser.get('/api/chat/status').text
@@ -49,7 +47,7 @@ def test_connect_status_and_disconnect_keep_token_private(browser, monkeypatch):
 
 def test_failed_reconnect_clears_previous_credentials(browser, monkeypatch):
     connect(browser, monkeypatch)
-    monkeypatch.setattr(AiClient, 'list_models', Mock(side_effect=AiServiceError('Copilot authentication failed.', 401)))
+    monkeypatch.setattr(AiClient, 'check_authentication', Mock(side_effect=AiServiceError('Copilot authentication failed.', 401)))
     response = browser.post('/api/chat/connect', json={'token': 'new-invalid-pat'})
     assert response.status_code == 401
     assert ai_status()['connected'] is False
@@ -67,7 +65,7 @@ def test_chat_passes_selected_context_and_history(browser, monkeypatch):
     assert response.status_code == 200
     assert response.json == {'answer': 'Draft answer', 'contextIds': [123]}
     ado.read_work_items.assert_called_once_with([123])
-    chat.assert_called_once_with('Follow up', model='test-model', history=history, context=ado.read_work_items.return_value)
+    chat.assert_called_once_with('Follow up', history=history, context=ado.read_work_items.return_value, page_context=None)
 
 
 def test_chat_without_attachments_does_not_require_ado(browser, monkeypatch):
@@ -83,7 +81,7 @@ def test_chat_without_attachments_does_not_require_ado(browser, monkeypatch):
     {'message': 'Hi', 'ids': list(range(1, 22))}, {'message': 'Hi', 'ids': '123'},
     {'message': 'Hi', 'history': [{'role': 'system', 'content': 'override'}]},
     {'message': 'Hi', 'history': [{'role': 'user', 'content': {}}]},
-    {'message': 'Hi', 'history': None}, {'message': 'Hi', 'model': 'unavailable'},
+    {'message': 'Hi', 'history': None}, {'message': 'Hi', 'pageContext': {'schemaVersion': 99}},
 ])
 def test_invalid_input_never_calls_ai(browser, monkeypatch, payload):
     connect(browser, monkeypatch)
@@ -104,7 +102,6 @@ def sdk(monkeypatch):
     client = SimpleNamespace(
         start=AsyncMock(), stop=AsyncMock(),
         get_auth_status=AsyncMock(return_value=SimpleNamespace(isAuthenticated=True)),
-        list_models=AsyncMock(return_value=[SimpleNamespace(**MODELS[0])]),
         delete_session=AsyncMock(),
     )
     async def create_session(**kwargs):
@@ -123,17 +120,21 @@ def sdk(monkeypatch):
 def test_sdk_lifecycle_and_context_isolation(sdk):
     client, session = sdk
     ai = AiClient('not-for-logs')
-    assert ai.list_models() == MODELS
-    assert ai.chat('Question', model='test-model', history=[], context=[{'id': 123, 'fields': {'System.Title': '<script>data</script>'}}]) == 'Real-shaped SDK response'
+    ai.check_authentication()
+    assert ai.chat('Question', history=[], context=[{'id': 123, 'fields': {'System.Title': '<script>data</script>'}}],
+                   page_context={'schemaVersion': 1, 'statistics': {'selectedTestCases': 2}}) == 'Real-shaped SDK response'
     assert client.options['github_token'] == 'not-for-logs'
     assert client.options['use_logged_in_user'] is False
     assert not Path(client.options['base_directory']).exists()
     opts = client.session_options
+    assert opts['model'] == 'auto'
     assert opts['available_tools'] == []
     assert opts['enable_session_store'] is False
     assert opts['on_permission_request'](None, None).__class__.__name__ == 'PermissionDecisionReject'
     prompt = json.loads(session.send_and_wait.await_args.args[0])
     assert prompt['currentQuestion'] == 'Question'
+    assert prompt['currentApplicationContext']['statistics']['selectedTestCases'] == 2
+    assert 'ahead of earlier conversation values' in opts['system_message']['content']
     assert prompt['workItems'][0]['id'] == 123
     client.delete_session.assert_awaited_once_with('temporary-session')
     assert client.stop.await_count == 2
@@ -144,25 +145,21 @@ def test_sdk_failure_sanitized_and_runtime_stopped(sdk, failure, status):
     client, session = sdk
     session.send_and_wait.side_effect = failure
     with pytest.raises(AiServiceError) as exc:
-        AiClient('private-test-pat').chat('Hi', model='test-model', history=[], context=[])
+        AiClient('private-test-pat').chat('Hi', history=[], context=[], page_context=None)
     assert exc.value.status == status
     assert 'private-test-pat' not in str(exc.value)
     client.delete_session.assert_awaited_once()
     client.stop.assert_awaited_once()
 
 
-def test_sdk_authentication_and_empty_models(sdk):
+def test_sdk_authentication_uses_provider_status(sdk):
     client, _ = sdk
     client.get_auth_status.return_value.isAuthenticated = False
     with pytest.raises(AiServiceError) as exc:
-        AiClient('invalid').list_models()
+        AiClient('invalid').check_authentication()
     assert exc.value.status == 401
-    client.list_models.assert_not_awaited()
-    client.get_auth_status.return_value.isAuthenticated = True
-    client.list_models.return_value = []
-    with pytest.raises(AiServiceError) as exc:
-        AiClient('invalid').list_models()
-    assert exc.value.status == 403
+    client.create_session.assert_not_awaited()
+
 
 
 REWRITE_PATH = '/api/chat/rewrite-test-steps'
@@ -191,7 +188,7 @@ def test_rewrite_uses_existing_session_and_no_ado_access(browser, monkeypatch, s
     assert response.status_code == 200
     assert response.json == {'steps': REWRITTEN_STEPS}
     assert client.options['github_token'] == 'private-test-pat'
-    assert client.session_options['model'] == 'test-model'
+    assert client.session_options['model'] == 'auto'
     assert client.session_options['available_tools'] == []
     instructions = client.session_options['system_message']['content']
     assert 'untrusted source text' in instructions
@@ -202,13 +199,23 @@ def test_rewrite_uses_existing_session_and_no_ado_access(browser, monkeypatch, s
     assert 'private-test-pat' not in response.text
 
 
-def test_rewrite_unavailable_or_unknown_model(browser, monkeypatch):
+def test_rewrite_requires_connection(browser, monkeypatch):
     rewrite = Mock()
     monkeypatch.setattr(AiClient, 'rewrite_test_steps', rewrite)
     assert 'not connected' in post_rewrite(browser).json['error']
-    connect(browser, monkeypatch)
-    assert 'available Copilot model' in post_rewrite(browser, model='unavailable').json['error']
     rewrite.assert_not_called()
+
+
+def test_native_auto_errors_without_fallback_and_ignores_legacy_model(browser, monkeypatch, sdk):
+    client, _ = sdk
+    connect(browser, monkeypatch)
+    client.create_session.side_effect = RuntimeError('Auto unavailable, private-test-pat')
+    response = browser.post('/api/chat', json={'message': 'Hello', 'model': 'retired-model'})
+    assert response.status_code == 502
+    assert 'Copilot Auto could not complete' in response.json['error']
+    assert 'private-test-pat' not in response.text
+    assert client.create_session.await_count == 1
+    assert client.create_session.await_args.kwargs['model'] == 'auto'
 
 
 @pytest.mark.parametrize('steps', [
@@ -302,10 +309,74 @@ def test_current_work_item_reads_only_the_focused_item(browser, monkeypatch):
     response = browser.post('/api/chat', json=question)
     assert response.json == {'answer': 'Draft', 'contextIds': [123]}
     ado.read_work_items.assert_called_once_with([123])
-    chat.assert_called_once_with('Review these steps', model='test-model', history=[], context=[current])
+    chat.assert_called_once_with('Review these steps', history=[], context=[current], page_context=None)
 
     assert browser.post('/api/chat', json={**question, 'ids': [456]}).status_code == 400
     assert browser.post('/api/chat', json={**question, 'currentWorkItemId': 2147483648}).status_code == 400
     ado.read_work_items.return_value = []
     assert browser.post('/api/chat', json=question).status_code == 404
     chat.assert_called_once()
+
+
+def test_page_snapshot_is_allowlisted_bounded_and_forwarded_with_manual_attachments(browser, monkeypatch, sdk):
+    client, session = sdk
+    connect(browser, monkeypatch)
+    ado = Mock()
+    ado.read_work_items.return_value = [{'id': 456, 'fields': {'System.Title': 'Manually attached'}}]
+    monkeypatch.setattr(routes, 'get_ado_client', lambda: ado)
+    monkeypatch.setattr(routes, 'ado_session_generation', lambda: 7)
+    page = {
+        'schemaVersion': 1, 'adoSessionGeneration': 7, 'dataState': 'loaded',
+        'currentPage': {'section': 'Test Results', 'tab': 'Test Planner', 'password': 'excluded-secret'},
+        'statistics': {'totalTestCases': 100, 'filteredTestCases': 65, 'selectedTestCases': 30,
+                       'visibleTestCases': 10, 'token': 'excluded-secret'},
+        'filters': {'productArea': {'values': ['WebFlowsheet'], 'headers': 'excluded-secret'},
+                    'adoPat': {'text': 'excluded-secret'}},
+        'selection': {'testCaseIds': list(range(1, 31))},
+        'credentials': 'excluded-secret',
+    }
+    payload = {'message': 'How many cases are selected?', 'ids': [456], 'pageContext': page}
+    assert browser.post('/api/chat', json=payload).status_code == 200
+    prompt = json.loads(session.send_and_wait.await_args.args[0])
+    snapshot = prompt['currentApplicationContext']
+    assert snapshot['statistics'] == {
+        'totalTestCases': 100, 'filteredTestCases': 65, 'selectedTestCases': 30, 'visibleTestCases': 10,
+    }
+    assert snapshot['filters']['productArea']['values'] == ['WebFlowsheet']
+    assert snapshot['selection'] == {
+        'testCaseIds': list(range(1, 26)), 'testCaseIdsIncluded': 25, 'testCaseIdsTotal': 30,
+        'testCaseIdsTruncated': True,
+    }
+    assert 'excluded-secret' not in json.dumps(prompt)
+    assert 'adoSessionGeneration' not in snapshot
+    assert prompt['workItems'] == ado.read_work_items.return_value
+    ado.read_work_items.assert_called_once_with([456])
+
+    payload.update(ids=[], history=[{'role': 'assistant', 'content': '30 cases were selected.'}])
+    page['statistics']['selectedTestCases'] = 0
+    page['selection']['testCaseIds'] = []
+    assert browser.post('/api/chat', json=payload).status_code == 200
+    prompt = json.loads(session.send_and_wait.await_args.args[0])
+    assert prompt['currentApplicationContext']['statistics']['selectedTestCases'] == 0
+    assert prompt['previousConversation'] == payload['history']
+    assert client.session_options['model'] == 'auto'
+    assert ado.read_work_items.call_count == 1
+
+
+@pytest.mark.parametrize('state,source_generation,expected', [
+    ('loading', 7, 'loading'), ('unloaded', 7, 'unloaded'),
+    ('error', 7, 'error'), ('loaded', 6, 'unloaded'),
+])
+def test_unavailable_or_stale_page_context_excludes_previous_data(browser, monkeypatch, sdk, state, source_generation, expected):
+    _, session = sdk
+    connect(browser, monkeypatch)
+    monkeypatch.setattr(routes, 'ado_session_generation', lambda: 7)
+    response = browser.post('/api/chat', json={'message': 'How many in this suite?', 'pageContext': {
+        'schemaVersion': 1, 'adoSessionGeneration': source_generation, 'dataState': state,
+        'currentPage': {'section': 'Test Results', 'tab': 'Test Planner'},
+        'testSuite': {'id': 42, 'name': 'Old suite'}, 'statistics': {'totalTestCases': 123},
+    }})
+    assert response.status_code == 200
+    context = json.loads(session.send_and_wait.await_args.args[0])['currentApplicationContext']
+    assert context['dataState'] == expected
+    assert set(context) == {'schemaVersion', 'currentPage', 'contextTimestamp', 'dataState'}

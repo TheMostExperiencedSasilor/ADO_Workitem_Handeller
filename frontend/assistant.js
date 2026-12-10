@@ -3,12 +3,8 @@
   const token = el('copilotToken');
   const connect = el('connectAiButton');
   const disconnect = el('disconnectAiButton');
-  const model = el('chatModel');
   const input = el('chatInput');
   const ids = el('chatContextIds');
-  const useCurrentItem = el('chatCurrentWorkItem');
-  const currentItemHint = el('chatCurrentWorkItemHint');
-  const workItems = document.querySelector('.work-type-panel');
   const messages = el('chatMessages');
   const toggle = el('chatToggle');
   const box = el('chatbox');
@@ -18,28 +14,36 @@
   let history = [];
   let historyScope = null;
 
-  function visibleWorkItem() {
-    if (!workItems || workItems.hidden) return null;
-    const article = workItems.querySelector('.work-page:not([hidden]) [data-current-work-item-id]:not([hidden])');
-    if (!article) return null;
-    return { id: article.dataset.currentWorkItemId, title: article.dataset.currentWorkItemTitle };
+  const pageContext = window.AiPageContext;
+  let conversationRevision = 0;
+  const connectedLabel = 'Copilot connected · Auto';
+
+  function updateContextIndicator() {
+    const { currentPage, workItem, statistics, dataState, testSuite } = pageContext.capture().snapshot;
+    const page = [currentPage.section, currentPage.tab, currentPage.view].filter(Boolean).join(' / ');
+    const details = [];
+    if (workItem?.id) details.push(`#${workItem.id}`);
+    if (testSuite?.id) details.push(`Test Suite ${testSuite.id}`);
+    if (statistics?.selectedTestPoints != null) details.push(`${statistics.selectedTestPoints} selected`);
+    if (statistics?.filteredTestCases != null) details.push(pageContext.countText(statistics));
+    if (dataState === 'loading') details.push('Loading…');
+    if (dataState === 'unloaded' && currentPage.section === 'Test Results') details.push('No test suite loaded');
+    if (dataState === 'awaitingCycle') details.push('Choose a regression cycle');
+    if (dataState === 'error') details.push('Data unavailable');
+    const label = [page, ...details].filter(Boolean).join(' · ');
+    const indicator = el('chatPageContext');
+    const text = label ? `Current context · ${label}` : '';
+    if (indicator.textContent !== text) indicator.textContent = text;
   }
 
   function controls() {
     connect.disabled = connecting || busy || !token.value.trim();
     disconnect.disabled = !connected || connecting || busy;
     token.disabled = connecting || busy;
-    model.disabled = !connected || connecting || busy;
     input.disabled = !connected || connecting || busy;
-    const current = visibleWorkItem();
-    const needsCurrentItem = useCurrentItem.checked && !current;
-    el('chatSend').disabled = !connected || connecting || busy || needsCurrentItem || !input.value.trim();
+    el('chatSend').disabled = !connected || connecting || busy || !input.value.trim();
     el('chatNew').disabled = connecting || busy;
-    useCurrentItem.disabled = connecting || busy || (!current && !useCurrentItem.checked);
-    el('chatManualContext').hidden = useCurrentItem.checked;
-    ids.disabled = connecting || busy || useCurrentItem.checked;
-    const hint = current ? `#${current.id}${current.title ? ' · ' + current.title : ''}` : 'Open a work item to use it as context.';
-    if (currentItemHint.textContent !== hint) currentItemHint.textContent = hint;
+    ids.disabled = connecting || busy;
     el('aiConnectProgress').hidden = !connecting;
   }
 
@@ -49,6 +53,7 @@
   }
 
   function resetChat() {
+    conversationRevision += 1;
     history = [];
     historyScope = null;
     messages.replaceChildren();
@@ -57,19 +62,8 @@
 
   function status(data) {
     connected = data.connected === true;
-    const previous = model.value;
-    model.replaceChildren();
-    for (const item of data.models || []) {
-      const option = document.createElement('option');
-      option.value = item.id;
-      option.textContent = item.name || item.id;
-      model.appendChild(option);
-    }
-    const options = [...model.options];
-    model.value = options.find((item) => item.value === previous)?.value
-      || options.find((item) => /luna/i.test(item.value))?.value || options[0]?.value || '';
     el('aiSetupStatus').textContent = connected ? 'Copilot connected' : 'Not connected';
-    el('chatStatus').textContent = connected ? 'Copilot connected' : 'Connect to Copilot in Setup to start.';
+    el('chatStatus').textContent = connected ? connectedLabel : 'Connect to Copilot in Setup to start.';
     el('chatSetup').hidden = connected;
     controls();
   }
@@ -86,7 +80,7 @@
   function showChat(show) {
     box.classList.toggle('hidden', !show);
     toggle.setAttribute('aria-expanded', String(show));
-    if (show) controls();
+    if (show) { controls(); updateContextIndicator(); }
     if (show && connected && !busy) input.focus();
     if (!show) toggle.focus();
   }
@@ -104,16 +98,20 @@
   });
   token.addEventListener('input', () => { error(); controls(); });
   input.addEventListener('input', controls);
-  useCurrentItem.addEventListener('change', controls);
-  if (workItems) new MutationObserver(controls).observe(workItems, {
-    subtree: true, attributes: true,
-    attributeFilter: ['hidden', 'data-current-work-item-id', 'data-current-work-item-title'],
+  pageContext.subscribe(() => {
+    if (!box.classList.contains('hidden')) updateContextIndicator();
+  });
+  window.addEventListener('ado-connection-changed', ({ detail }) => {
+    if (!detail.connected) {
+      resetChat();
+      ids.value = '';
+      controls();
+    }
   });
   el('chatNew').addEventListener('click', () => {
     if (busy || connecting) return;
     resetChat();
     ids.value = '';
-    useCurrentItem.checked = false;
     controls();
     if (connected) input.focus();
   });
@@ -155,15 +153,14 @@
     event.preventDefault();
     const question = input.value.trim();
     if (!question || !connected || connecting || busy) return;
-    const current = useCurrentItem.checked ? visibleWorkItem() : null;
-    if (useCurrentItem.checked && !current) { controls(); return; }
-    const scope = current?.id ?? null;
-    const contextIds = !current && ids.value.trim() ? ids.value.trim().split(/[\s,;]+/) : [];
+    const contextIds = ids.value.trim() ? ids.value.trim().split(/[\s,;]+/) : [];
     if (contextIds.length > 20 || contextIds.some((id) => !/^[1-9][0-9]{0,9}$/.test(id))) {
       el('chatStatus').textContent = 'Enter up to 20 positive work-item IDs, separated by commas or spaces.';
       ids.focus();
       return;
     }
+    const { snapshot, scope } = pageContext.capture();
+    const revision = conversationRevision;
     busy = true;
     input.value = '';
     controls();
@@ -174,17 +171,18 @@
       const data = await api('/api/chat', {
         method: 'POST',
         body: JSON.stringify({
-          message: question, model: model.value, history: conversation,
-          ...(current ? { currentWorkItemId: current.id } : { ids: contextIds }),
+          message: question, history: conversation, ids: contextIds, pageContext: snapshot,
         }),
       });
+      if (revision !== conversationRevision) return;
       reply.textContent = data.answer;
       historyScope = scope;
       history = [...conversation, { role: 'user', content: question }, { role: 'assistant', content: data.answer.slice(0, 16000) }];
       history = history.slice(-20);
       el('chatStatus').textContent = data.contextIds.length
-        ? `Copilot connected · Attached: ${data.contextIds.join(', ')}` : 'Copilot connected';
+        ? `${connectedLabel} · Attached ${data.contextIds.join(', ')}` : connectedLabel;
     } catch (err) {
+      if (revision !== conversationRevision) return;
       reply.textContent = err.message;
       reply.classList.add('error');
       input.value = question;
@@ -196,7 +194,9 @@
     }
   });
 
+  window.AiAssistant = { isConnected: () => connected };
   controls();
+  updateContextIndicator();
   api('/api/chat/status').then(status).catch((err) => {
     status({ connected: false });
     error(err.message);

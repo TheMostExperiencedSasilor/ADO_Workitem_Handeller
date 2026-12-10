@@ -217,7 +217,7 @@ function ui() {
       createElementNS: (_, tag) => new Element(tag), createDocumentFragment: () => new Element('#fragment'),
       createTextNode: text => new Element('#text', text), body: new Element('body'),
       addEventListener() {}, documentElement: { clientWidth: 1280, clientHeight: 900 } },
-    Option, console, TextDecoder, AbortController, URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
+    Option, console, TextDecoder, AbortController, MutationObserver: class {}, URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
     fetch: async (url, options = {}) => {
       const path = url.replace('/api/result-tracker', ''); calls.push([path, options]);
       const data = await respond(path, options);
@@ -225,7 +225,7 @@ function ui() {
         blob: async () => 'file', headers: { get: () => 'attachment; filename="Result_Tracker.xlsx"' } };
     },
   });
-  for (const file of ['multi-select-filter.js', 'regression-tracker.js']) {
+  for (const file of ['ai-page-context.js', 'multi-select-filter.js', 'regression-tracker.js']) {
     vm.runInContext(fs.readFileSync(`frontend/${file}`, 'utf8'), sandbox);
   }
   const flush = () => new Promise(resolve => setImmediate(resolve));

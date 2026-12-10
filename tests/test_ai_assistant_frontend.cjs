@@ -20,13 +20,16 @@ function load() {
   $('chatbox').classes.add('hidden');
   const calls=[];
   const context=vm.createContext({document:{getElementById:$,createElement:()=>new Element(),querySelector:s=>s.startsWith('#') ? $(s.slice(1)) : null},
+    window: { addEventListener() {}, AiPageContext: {
+      capture: () => context.activePage, subscribe() {},
+    } },
+    activePage: { scope: 'setup', snapshot: { schemaVersion: 1, currentPage: { section: 'Setup' } } },
     api:async(path,options)=>{calls.push({path,body:options?.body?JSON.parse(options.body):null});return context.respond(path,options);},
-    respond:async()=>({connected:false,models:[]})});
+    respond:async()=>({connected:false})});
   vm.runInContext(fs.readFileSync('frontend/assistant.js','utf8'),context);
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
-  const models=[{id:'other',name:'Other'},{id:'gpt-6-luna',name:'Luna'}];
   async function connect() {
-    context.respond=async()=>({connected:true,models});
+    context.respond=async()=>({connected:true});
     $('copilotToken').value='secret'; $('copilotToken').listeners.input();
     await $('connectAiButton').click();
   }
@@ -34,7 +37,7 @@ function load() {
   return {$,calls,context,flush,connect,submit};
 }
 
-test('connect validates empty token, shows progress, clears secret, selects account model, disconnects',async()=>{
+test('connect validates empty token, shows progress, clears secret, uses Auto, disconnects',async()=>{
  const {$,context,calls,flush}=load(); await flush();
  assert.equal($('connectAiButton').disabled,true);
  assert.equal($('chatInput').disabled,true);
@@ -46,7 +49,7 @@ test('connect validates empty token, shows progress, clears secret, selects acco
  assert.equal($('chatInput').disabled,true);
  resolve({connected:true,models:[{id:'a',name:'A'},{id:'gpt-6-luna',name:'Luna'}]}); await pending;
  assert.equal($('copilotToken').value,'');
- assert.equal($('chatModel').value,'gpt-6-luna');
+ assert.equal($('chatStatus').textContent,'Copilot connected · Auto');
  assert.equal($('aiSetupStatus').textContent,'Copilot connected');
  assert.equal($('aiConnectProgress').hidden,true);
  assert.equal($('connectAiButton').disabled,true);
@@ -54,7 +57,6 @@ test('connect validates empty token, shows progress, clears secret, selects acco
  context.respond=async()=>({connected:false,models:[]});
  await $('disconnectAiButton').click();
  assert.equal($('chatInput').disabled,true);
- assert.equal($('chatModel').options.length,0);
 });
 
 test('follow-ups carry history/context; pending send is serialized; replies stay plain text; new chat resets',async()=>{
@@ -68,6 +70,8 @@ test('follow-ups carry history/context; pending send is serialized; replies stay
  assert.equal($('chatMessages').children[1].textContent,'<script>unsafe()</script>\nLine two');
  const first=calls.at(-1).body;
  assert.deepEqual(first.ids,['123','456']);assert.deepEqual(first.history,[]);
+ assert.equal(first.model, undefined);
+ assert.equal(first.pageContext.currentPage.section, 'Setup');
  context.respond=async()=>({answer:'Second answer',contextIds:[]});
  $('chatInput').value='Follow up'; await submit();
  assert.equal(calls.at(-1).body.history.length,2);
