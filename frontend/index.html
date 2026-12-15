@@ -163,8 +163,22 @@
         <section class="chart-card execution-analytics" aria-labelledby="executionAnalyticsHeading">
           <h3 id="executionAnalyticsHeading">Test Suite Execution Analytics</h3>
           <form id="executionAnalyticsForm" class="execution-controls">
-            <label>From<input id="executionFrom" type="text" placeholder="Auto-detect"></label>
-            <label>Through<input id="executionThrough" type="text" placeholder="YYYY/MM/DD" required></label>
+            <div class="execution-date-control">
+              <label for="executionFrom">From</label>
+              <div class="execution-date-field">
+                <input id="executionFrom" type="text" placeholder="Auto-detect">
+                <button id="executionFromCalendar" type="button" class="execution-calendar-button" aria-label="Open From calendar" title="Open From calendar"></button>
+                <input id="executionFromPicker" type="date" tabindex="-1" aria-hidden="true">
+              </div>
+            </div>
+            <div class="execution-date-control">
+              <label for="executionThrough">Through</label>
+              <div class="execution-date-field">
+                <input id="executionThrough" type="text" placeholder="YYYY/MM/DD" required>
+                <button id="executionThroughCalendar" type="button" class="execution-calendar-button" aria-label="Open Through calendar" title="Open Through calendar"></button>
+                <input id="executionThroughPicker" type="date" tabindex="-1" aria-hidden="true">
+              </div>
+            </div>
             <label>Inactivity (days)<input id="executionThreshold" type="number" min="1" max="10" step="1" value="5" required></label>
             <button id="executionRefresh" type="submit" disabled>Refresh</button>
           </form>
@@ -177,7 +191,10 @@
               <div id="executionLoggerFilter"></div>
             </div>
             <dl id="executionMetrics" class="execution-metrics"></dl>
-            <h4>Daily Result Logging Activity</h4>
+            <div class="execution-activity-heading">
+              <h4>Daily Result Logging Activity</h4>
+              <label class="execution-idle-toggle"><input id="executionHideTrailingIdle" type="checkbox" checked> Hide trailing idle days</label>
+            </div>
             <div id="executionLegend" class="execution-legend" role="group" aria-label="Contributor visibility"></div>
             <p id="executionChartStatus" class="chart-note" role="status"></p>
             <div class="execution-plot">

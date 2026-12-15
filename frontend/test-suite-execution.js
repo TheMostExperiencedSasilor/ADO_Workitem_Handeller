@@ -10,6 +10,7 @@
   const from = byId('From');
   const through = byId('Through');
   const threshold = byId('Threshold');
+  const hideTrailingIdle = byId('HideTrailingIdle');
   const refresh = byId('Refresh');
   const roundSelect = byId('Round');
   const content = byId('Content');
@@ -418,9 +419,12 @@
     const shown = selected ? [selected] : visibleRounds;
     const start = selected ? Math.max(range.start, selected.start) : range.start;
     const end = selected ? Math.min(range.end, selected.end ?? localDay(cache.observedAt)) : range.end;
+    let lastActivity = null;
     const records = shown.flatMap(round => round.records).filter(record => {
       const day = localDay(record.loggedAt);
-      return start <= day && day <= end;
+      if (day < start || day > end) return false;
+      lastActivity = Math.max(lastActivity ?? day, day);
+      return true;
     });
     const names = new Map(contributors.map(({ value, label }) => [value, label]));
     const loggerIds = new Set(records.map(loggerKey));
@@ -431,10 +435,11 @@
       mark(round.start, `Round ${round.number} ${round.partialStart ? 'first observed' : 'start'}`);
       if (round.end != null) mark(round.end, `Round ${round.number} end (${round.status})`);
     }
-    const lastPage = Math.floor((end - start) / PAGE_DAYS);
+    const chartEnd = hideTrailingIdle.checked ? (lastActivity ?? end) : end;
+    const lastPage = Math.floor((chartEnd - start) / PAGE_DAYS);
     page = Math.min(page, lastPage);
     const pageStart = start + page * PAGE_DAYS;
-    const pageEnd = Math.min(end, pageStart + PAGE_DAYS - 1);
+    const pageEnd = Math.min(chartEnd, pageStart + PAGE_DAYS - 1);
     const days = dailyActivity(records, pageStart, pageEnd, visible);
     const count = records.reduce((total, record) => total + Number(visible(loggerKey(record))), 0);
     renderMetrics(selected, shown, count);
@@ -449,7 +454,27 @@
     renderHistory();
   }
 
+  function bindCalendar(field, picker, button) {
+    const isoDate = day => day == null ? '' : formatDay(day).replaceAll('/', '-');
+    button.addEventListener('click', () => {
+      const today = localDay(Date.now());
+      const end = parseDay(through.value.trim()) ?? today;
+      picker.min = field === through && !automaticStart ? isoDate(parseDay(from.value.trim())) : '';
+      picker.max = isoDate(field === from ? Math.min(end, today) : today);
+      picker.value = isoDate(parseDay(field.value.trim()));
+      if (!picker.validity.valid) picker.value = '';
+      picker.showPicker();
+    });
+    picker.addEventListener('change', () => {
+      if (!picker.value) return;
+      field.value = picker.value.replaceAll('-', '/');
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
   through.value = formatDay(localDay(Date.now()));
+  bindCalendar(from, byId('FromPicker'), byId('FromCalendar'));
+  bindCalendar(through, byId('ThroughPicker'), byId('ThroughCalendar'));
   form.addEventListener('submit', event => {
     event.preventDefault();
     loadHistory();
@@ -464,6 +489,7 @@
     showHistory();
   });
   threshold.addEventListener('input', detect);
+  hideTrailingIdle.addEventListener('change', () => render());
   roundSelect.addEventListener('change', () => selectRound(roundSelect.value));
   byId('Earlier').onclick = () => { page -= 1; render({ scrollToStart: true }); };
   byId('Later').onclick = () => { page += 1; render({ scrollToStart: true }); };

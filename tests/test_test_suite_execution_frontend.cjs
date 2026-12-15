@@ -177,8 +177,36 @@ test('one Charts URL load fetches only its suite and displays the interactive hi
   assert.match(await tooltip.innerText(), /Result Logger: Blair[\s\S]*Results Logged: 1[\s\S]*Daily Total: 2[\s\S]*Contribution: 50.0%[\s\S]*Last updater/);
   await page.locator('#executionAnalyticsHeading').hover();
   assert.equal(await tooltip.isVisible(), false);
-  assert.equal(await page.locator('.execution-day').count(), 15);
+  const idleToggle = page.getByRole('checkbox', { name: 'Hide trailing idle days' });
+  assert.equal(await idleToggle.isChecked(), true);
+  assert.equal(await page.locator('.execution-day').count(), 14);
   assert.equal(await page.locator('.execution-day').nth(1).locator('.execution-segment').count(), 0);
+  const metrics = await page.locator('#executionMetrics').innerText();
+  await idleToggle.uncheck();
+  assert.equal(await page.locator('.execution-day').count(), 15);
+  assert.equal(await page.locator('#executionMetrics').innerText(), metrics);
+  await idleToggle.check();
+  assert.equal(await page.locator('.execution-day').count(), 14);
+  await page.evaluate(() => {
+    const showPicker = HTMLInputElement.prototype.showPicker;
+    HTMLInputElement.prototype.showPicker = function () {
+      showPicker.call(this);
+      this.dataset.opened = 'true';
+    };
+  });
+  for (const [field, date, expectedDays] of [['Through', '2026-12-05', 4], ['From', '2026-12-02', 3]]) {
+    await page.getByRole('button', { name: `Open ${field} calendar` }).click();
+    const picker = page.locator(`#execution${field}Picker`);
+    assert.equal(await picker.getAttribute('data-opened'), 'true');
+    await page.keyboard.press('Escape');
+    await picker.fill(date);
+    assert.equal(await page.locator(`#execution${field}`).inputValue(), date.replaceAll('-', '/'));
+    assert.equal(await page.locator('.execution-day').count(), expectedDays);
+  }
+  await page.locator('#executionThroughPicker').fill('2026-12-15');
+  await from.fill('');
+  await from.blur();
+  assert.equal(await from.inputValue(), '2026/12/01');
   await page.getByRole('button', { name: 'Round 1', exact: true }).click();
   assert.match(await page.locator('#executionMetrics').innerText(), /Round Duration \(days\)\s*6/);
   await page.locator('#executionLoggers').click();
