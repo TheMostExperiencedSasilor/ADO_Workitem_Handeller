@@ -190,14 +190,16 @@
               <label>Testing Round<select id="executionRound"></select></label>
               <div id="executionLoggerFilter"></div>
             </div>
-            <dl id="executionMetrics" class="execution-metrics"></dl>
-            <div class="execution-activity-heading">
-              <h4>Daily Result Logging Activity</h4>
-              <label class="execution-idle-toggle"><input id="executionHideTrailingIdle" type="checkbox" checked> Hide trailing idle days</label>
-            </div>
-            <div id="executionLegend" class="execution-legend" role="group" aria-label="Contributor visibility"></div>
-            <p id="executionChartStatus" class="chart-note" role="status"></p>
-            <div class="execution-plot">
+            <div id="executionPlot" class="execution-plot">
+              <div class="execution-activity-heading">
+                <h4>Daily Result Logging Activity</h4>
+                <label class="execution-idle-toggle"><input id="executionHideTrailingIdle" type="checkbox" checked> Hide trailing idle days</label>
+                <button id="executionResetFocus" class="secondary-button execution-reset-focus" type="button" hidden>Back to timeline</button>
+              </div>
+              <dl id="executionMetrics" class="execution-metrics"></dl>
+              <p id="executionDaySummary" class="execution-day-summary" role="status" hidden></p>
+              <div id="executionLegend" class="execution-legend" role="group" aria-label="Contributor visibility"></div>
+              <p id="executionChartStatus" class="chart-note" role="status"></p>
               <p class="chart-note">Results logged</p>
               <div class="execution-plot-frame">
                 <div id="executionYAxis" class="execution-y-axis" aria-hidden="true"></div>
@@ -211,13 +213,6 @@
                 <button id="executionLater" class="secondary-button" type="button">Later dates</button>
               </div>
               <div id="executionTooltip" class="execution-tooltip" role="tooltip" hidden></div>
-            </div>
-            <h4>Round History</h4>
-            <div class="test-suite-table-wrap">
-              <table class="test-suite-table execution-history" aria-label="Testing round history">
-                <thead id="executionHistoryHeaders"></thead>
-                <tbody id="executionHistory"></tbody>
-              </table>
             </div>
           </div>
         </section>

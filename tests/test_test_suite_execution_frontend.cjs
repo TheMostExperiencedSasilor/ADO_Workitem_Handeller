@@ -207,7 +207,35 @@ test('one Charts URL load fetches only its suite and displays the interactive hi
   await from.fill('');
   await from.blur();
   assert.equal(await from.inputValue(), '2026/12/01');
-  await page.getByRole('button', { name: 'Round 1', exact: true }).click();
+  assert.equal(await page.locator('#executionPlot table').count(), 0);
+  assert.equal(await page.getByRole('table', { name: 'Testing round history' }).count(), 0);
+  const dayColumn = page.locator('.execution-day').filter({ has: page.getByRole('button', { name: 'Focus on 2026/12/03' }) });
+  const bar = dayColumn.locator('.execution-bar');
+  await bar.hover({ position: { x: 4, y: 12 } });
+  assert.equal(await bar.evaluate(node => node.getBoundingClientRect().height), 380);
+  assert.notEqual(await dayColumn.evaluate(node => getComputedStyle(node, '::after').borderColor), 'rgba(0, 0, 0, 0)');
+  await bar.click({ position: { x: 4, y: 12 } });
+  assert.equal(await page.locator('.execution-day').count(), 1);
+  assert.equal(await page.locator('#executionDaySummary').innerText(), '2026/12/03 · 3 results logged');
+  const timeline = page.locator('#executionTimeline');
+  const expanded = page.locator('.execution-segment').first();
+  assert.ok((await expanded.boundingBox()).width >= (await timeline.boundingBox()).width * 0.8);
+  assert.deepEqual(await page.locator('.execution-segment-label').allTextContents(), ['Alex · 1', 'Blair · 1', 'Casey · 1']);
+  const dayLegend = page.getByRole('button', { name: 'Blair · 1 result', exact: true });
+  await dayLegend.click();
+  assert.equal(await page.locator('#executionDaySummary').innerText(), '2026/12/03 · 3 results logged · 2 visible');
+  await dayLegend.click();
+  await page.getByRole('button', { name: 'Back to timeline' }).click();
+  assert.equal(await page.locator('.execution-day').count(), 14);
+  const dateButton = page.getByRole('button', { name: 'Focus on 2026/12/03' });
+  await dateButton.press('Enter');
+  assert.equal(await page.locator('.execution-day').count(), 1);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.execution-day').count(), 14);
+  assert.equal(await dateButton.evaluate(node => document.activeElement === node), true);
+
+  const roundFilter = page.locator('#executionRound');
+  await roundFilter.selectOption({ label: 'Round 1 · 2026/12/01 · Inactive' });
   assert.match(await page.locator('#executionMetrics').innerText(), /Round Duration \(days\)\s*6/);
   await page.locator('#executionLoggers').click();
   await page.locator('#executionLoggers-menu').getByText('Alex', { exact: true }).click();
@@ -223,7 +251,7 @@ test('one Charts URL load fetches only its suite and displays the interactive hi
   await fromFilter.blur();
   assert.equal(await page.locator('.execution-day').count(), 5);
   await page.locator('#executionThreshold').fill('8');
-  assert.equal(await page.locator('#executionHistory tr').count(), 1);
+  assert.equal(await roundFilter.locator('option').count(), 2);
   const requestSummary = () => analyticsRequests.map(url => [
     url.pathname, url.searchParams.get('planId'), url.searchParams.get('suiteId'),
   ]);
@@ -237,7 +265,8 @@ test('one Charts URL load fetches only its suite and displays the interactive hi
     await page.locator('#executionLoggers').click();
     await page.getByRole('button', { name: 'Clear Selection', exact: true }).click();
     await page.getByRole('button', { name: 'Done', exact: true }).click();
-    await page.getByRole('button', { name: '2026/12/03 · Blair · 1 results' }).hover();
+    await page.getByRole('button', { name: 'Focus on 2026/12/03' }).click();
+    await page.getByRole('heading', { name: 'Daily Result Logging Activity' }).hover();
     await page.locator('.execution-analytics').screenshot({ path: process.env.EXECUTION_ANALYTICS_SCREENSHOT });
   }
 
