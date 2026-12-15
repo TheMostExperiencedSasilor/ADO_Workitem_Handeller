@@ -17,7 +17,6 @@
   const tooltip = byId('Tooltip');
   const timeline = byId('Timeline');
   const PAGE_DAYS = 90;
-  const LOOKBACK_DAYS = 10;
   const endpoint = '/api/test-plans/execution-analytics';
   const columns = [
     ['Round', round => round.number], ['Start Date', round => round.start],
@@ -32,6 +31,7 @@
   };
 
   let suiteContext;
+  let automaticStart = true;
   let historyRequest;
   let cache;
   let range;
@@ -78,55 +78,93 @@
     content.hidden = true;
     hideTooltip();
     cache = null;
+    range = null;
+    automaticStart = true;
+    from.value = '';
+    through.value = formatDay(localDay(Date.now()));
     roundSelect.value = '';
+    page = 0;
     hiddenLoggers = new Set();
     loggerFilter.clear();
     setStatus('Load Charts to see execution history for the suite in the URL.');
   }
 
   function dateRange() {
-    const start = parseDay(from.value.trim());
     const end = parseDay(through.value.trim());
-    const today = localDay(Date.now());
-    if (start == null || end == null || start < parseDay('1900/01/11') || start > end || end > today) {
+    const start = automaticStart ? Math.min(cache.earliestDay ?? end, end) : parseDay(from.value.trim());
+    if (start == null || end == null || start > end || end > localDay(Date.now())) {
       setStatus('Enter a valid date range in YYYY/MM/DD format, ending today or earlier.', true);
       return null;
     }
     return { start, end };
   }
 
-  async function loadHistory(force = false) {
+  async function loadHistory() {
     if (!suiteContext) return;
-    range = dateRange();
-    if (!range) {
-      historyRequest?.abort();
-      historyRequest = null;
-      loading.hidden = true;
-      content.hidden = true;
-      return;
-    }
-    const coverageStart = range.start - LOOKBACK_DAYS;
-    if (!force && !historyRequest && cache && cache.coverageStart <= coverageStart
-        && localDay(cache.observedAt) >= range.end) {
-      showHistory();
-      return;
-    }
     historyRequest?.abort();
     const controller = new AbortController();
     historyRequest = controller;
-    content.hidden = true;
     loading.hidden = false;
     setStatus('Retrieving test runs and results from Azure DevOps…');
-    const params = new URLSearchParams({ ...suiteContext, start: localMidnight(coverageStart) });
-    try {
-      const response = await fetch(`${endpoint}/history?${params}`, { signal: controller.signal, cache: 'no-store' });
-      const result = await response.json().catch(() => ({}));
+    const params = new URLSearchParams(suiteContext);
+    const next = { records: [], earliestDay: null, complete: false };
+    let scheduled = false;
+
+    function applyBatch(batch) {
       if (controller.signal.aborted) return;
-      if (!response.ok) throw new Error(result.error || 'Unable to read Azure DevOps execution data.');
-      cache = { ...result, coverageStart };
+      if (batch.error) throw new Error(batch.error);
+      for (const record of batch.records) {
+        const day = localDay(record.loggedAt);
+        next.earliestDay = Math.min(next.earliestDay ?? day, day);
+        next.records.push(record);
+      }
+      next.observedAt = batch.observedAt;
+      next.warnings = batch.warnings;
+      next.historicalActiveAvailable = batch.historicalActiveAvailable;
+      next.complete = batch.complete === true;
+      cache = next;
+      if (!scheduled && !next.complete) {
+        scheduled = true;
+        requestAnimationFrame(() => {
+          scheduled = false;
+          if (historyRequest === controller && !next.complete && next.records.length) showHistory();
+        });
+      }
+    }
+
+    try {
+      const response = await fetch(`${endpoint}/history?${params}`, {
+        signal: controller.signal, cache: 'no-store', headers: { Accept: 'application/x-ndjson' },
+      });
+      if (!response.ok || !response.headers.get('Content-Type')?.includes('application/x-ndjson')) {
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || 'Unable to read Azure DevOps execution data.');
+        applyBatch({ ...result, complete: true });
+      } else {
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = '';
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += value;
+            const lines = buffer.split('\n');
+            buffer = lines.pop();
+            for (const line of lines) if (line) applyBatch(JSON.parse(line));
+          }
+          if (buffer.trim()) applyBatch(JSON.parse(buffer));
+        } finally {
+          reader.releaseLock();
+        }
+      }
+      if (controller.signal.aborted) return;
+      if (!next.complete) throw new Error('History loading stopped before Azure DevOps finished. Refresh to retry.');
       showHistory();
     } catch (error) {
-      if (!controller.signal.aborted) setStatus(error.message, true);
+      if (!controller.signal.aborted) {
+        if (next.records.length) showHistory();
+        setStatus(error.message, true);
+      }
     } finally {
       if (historyRequest === controller) {
         loading.hidden = true;
@@ -136,9 +174,17 @@
   }
 
   function showHistory() {
+    if (!cache) return;
+    range = dateRange();
+    if (!range) {
+      content.hidden = true;
+      return;
+    }
+    if (automaticStart && cache.earliestDay !== null) from.value = formatDay(cache.earliestDay);
     const warnings = cache.warnings || {};
     const records = cache.records;
     const notes = ['Dates use this browser’s time zone. Activity dates use creation and execution-completion times as a proxy for publication.'];
+    if (!cache.complete) notes.push('The chart shows results found so far. Dates and round summaries may change as older runs are read.');
     if (!cache.historicalActiveAvailable) {
       notes.push('Historical Active counts and suite membership snapshots are unavailable. Rounds use inactivity and the completion curve is unavailable.');
     }
@@ -156,24 +202,25 @@
     loggerFilter.setOptions(contributors);
     detect();
     content.hidden = false;
-    setStatus(records.length ? 'Execution history loaded.' : 'No verifiable execution records were found for this suite.');
+    setStatus(!cache.complete ? 'Showing results so far. Loading the rest of the suite history…'
+      : records.length ? 'Execution history loaded.' : 'No verifiable execution records were found for this suite.');
   }
 
   function detect() {
     if (!cache || !range) return;
     const inactivity = threshold.valueAsNumber;
     if (!Number.isInteger(inactivity) || inactivity < 1 || inactivity > 10) return;
-    const completeData = !cache.warnings?.failedRuns && !cache.warnings?.missingRecordData;
+    const completeData = cache.complete && !cache.warnings?.failedRuns && !cache.warnings?.missingRecordData;
     const observedDay = localDay(cache.observedAt);
     rounds = detectRounds(cache.records, {
-      threshold: inactivity, observedDay, coverageStart: cache.coverageStart,
+      threshold: inactivity, observedDay,
+      coverageStart: (cache.earliestDay ?? range.start) - (completeData ? inactivity : 0),
       activeObservations: completeData && cache.historicalActiveAvailable ? cache.activeObservations : undefined,
     });
     visibleRounds = rounds.filter(round => round.start <= range.end && (round.end ?? observedDay) >= range.start);
     setOptions(roundSelect, 'All Rounds', visibleRounds.map(round => ({
       id: round.id, name: `Round ${round.number} · ${formatDay(round.start)} · ${round.status}`,
     })).reverse());
-    page = 0;
     render();
   }
 
@@ -402,15 +449,20 @@
     renderHistory();
   }
 
-  const today = localDay(Date.now());
-  from.value = formatDay(today - 29);
-  through.value = formatDay(today);
+  through.value = formatDay(localDay(Date.now()));
   form.addEventListener('submit', event => {
     event.preventDefault();
-    loadHistory(true);
+    loadHistory();
   });
-  from.addEventListener('change', () => loadHistory());
-  through.addEventListener('change', () => loadHistory());
+  from.addEventListener('change', () => {
+    automaticStart = !from.value.trim();
+    page = 0;
+    showHistory();
+  });
+  through.addEventListener('change', () => {
+    page = 0;
+    showHistory();
+  });
   threshold.addEventListener('input', detect);
   roundSelect.addEventListener('change', () => selectRound(roundSelect.value));
   byId('Earlier').onclick = () => { page -= 1; render({ scrollToStart: true }); };

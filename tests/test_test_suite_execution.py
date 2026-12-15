@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -66,11 +66,11 @@ def test_creation_identity_and_precreated_unexecuted_result():
 
 def test_history_deduplicates_by_run_and_result_and_flags_partial_reads(client, monkeypatch):
     monkeypatch.setattr(AdoClient, "_read_test_plan_pages", Mock(return_value=[POINT]))
-    monkeypatch.setattr(AdoClient, "list_test_runs_for_plan", Mock(return_value=[
+    monkeypatch.setattr(AdoClient, "iter_test_run_pages", Mock(return_value=[[
         RUN, {"id": 6, "isAutomated": True}, {"id": 7},
-    ]))
+    ]]))
 
-    def read_results(self, run_id):
+    def read_results(self, run_id, *, session):
         if run_id == 7:
             raise requests.Timeout("test-only-secret")
         return [result(), result(), result(id=2, testPoint={"id": 9}, testSuite={"id": 3},
@@ -93,7 +93,7 @@ def test_history_deduplicates_by_run_and_result_and_flags_partial_reads(client, 
 def test_history_requires_both_scope_ids_and_reads_only_the_requested_suite(client, monkeypatch):
     read = Mock(return_value=[])
     monkeypatch.setattr(AdoClient, "_read_test_plan_pages", read)
-    monkeypatch.setattr(AdoClient, "list_test_runs_for_plan", Mock(return_value=[]))
+    monkeypatch.setattr(AdoClient, "iter_test_run_pages", Mock(return_value=[]))
     query = {"start": "2025-12-20T00:00:00Z", "planId": 2}
     assert client.get(BASE + "/history", query_string=query).status_code == 400
     read.assert_not_called()
@@ -103,7 +103,7 @@ def test_history_requires_both_scope_ids_and_reads_only_the_requested_suite(clie
 
 def test_empty_history(client, monkeypatch):
     monkeypatch.setattr(AdoClient, "_read_test_plan_pages", Mock(return_value=[]))
-    monkeypatch.setattr(AdoClient, "list_test_runs_for_plan", Mock(return_value=[]))
+    monkeypatch.setattr(AdoClient, "iter_test_run_pages", Mock(return_value=[]))
     response = client.get(BASE + "/history", query_string={
         "planId": 2, "suiteId": 3, "start": "2025-12-20T00:00:00Z",
     })
@@ -119,26 +119,45 @@ def response(payload, *, token=None, status=200):
     return result
 
 
-def test_run_windows_tokens_and_result_pages(client, monkeypatch):
+def test_stream_renders_known_suite_run_before_listing_older_runs(client, monkeypatch):
+    monkeypatch.setattr(AdoClient, "_read_test_plan_pages", Mock(return_value=[
+        {**POINT, "results": {"lastTestRunId": 6}},
+    ]))
+    runs = Mock(return_value=[[RUN, {"id": 6, "isAutomated": True}]])
+    monkeypatch.setattr(AdoClient, "iter_test_run_pages", runs)
+    reads = Mock(side_effect=lambda run_id, **_: [
+        result(createdDate=TIMESTAMP if run_id == 6 else "2025-08-01T04:00:00Z"),
+    ])
+    monkeypatch.setattr(AdoClient, "list_test_results", reads)
+    response = client.get(
+        BASE + "/history", query_string={"planId": 2, "suiteId": 3},
+        headers={"Accept": "application/x-ndjson"}, buffered=False,
+    )
+    stream = iter(response.response)
+    initial = json.loads(next(stream))
+    assert [row["runId"] for row in initial["records"]] == ["6"]
+    runs.assert_not_called()
+    older, final = [json.loads(line) for line in stream]
+    assert older["records"][0]["loggedAt"] == "2025-08-01T04:00:00+00:00"
+    assert final["complete"] is True
+    assert [call.args[0] for call in reads.call_args_list] == [6, 5]
+
+
+def test_plan_run_pages_and_result_pages(client, monkeypatch):
     get = Mock(side_effect=[
-        response([{"id": 5}], token="opaque-token"),
-        response([{"id": 6}]),
-        response([{"id": 5}, {"id": 7}]),
+        response([{"id": 5}, {"id": 6}]),
+        response([{"id": 6}, {"id": 7}]),
+        response([]),
         response([{"id": index} for index in range(1, 1001)]),
         response([{"id": 1001}]),
     ])
     monkeypatch.setattr(requests, "get", get)
     from services.ado_session import get_ado_client
     ado = get_ado_client()
-    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    end = datetime(2026, 1, 10, tzinfo=timezone.utc)
-    assert [run["id"] for run in ado.list_test_runs_for_plan(2, start, end)] == [5, 6, 7]
+    assert [[run["id"] for run in page] for page in ado.iter_test_run_pages(2)] == [[5, 6], [7]]
     params = [call.kwargs["params"] for call in get.call_args_list]
-    assert params[0]["maxLastUpdatedDate"] == "2026-01-08T00:00:00+00:00"
-    assert params[0]["planIds"] == 2
-    assert params[1]["continuationToken"] == "opaque-token"
-    assert params[2]["minLastUpdatedDate"] == params[0]["maxLastUpdatedDate"]
-    assert "continuationToken" not in params[2]
+    assert [query["$skip"] for query in params] == [0, 2, 4]
+    assert all(query["planId"] == 2 and "minLastUpdatedDate" not in query for query in params)
     assert len(ado.list_test_results(5)) == 1001
     assert [call.kwargs["params"]["$skip"] for call in get.call_args_list[-2:]] == [0, 1000]
 

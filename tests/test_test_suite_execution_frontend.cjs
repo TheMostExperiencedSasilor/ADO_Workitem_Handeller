@@ -92,8 +92,22 @@ test('one Charts URL load fetches only its suite and displays the interactive hi
   skip: !browserEnabled && 'Enable Chromium tests with RUN_BROWSER_TESTS=1',
 }, async t => {
   const { chromium } = require('playwright');
+  const historyPath = '/api/test-plans/execution-analytics/history';
+  const metadata = { observedAt: '2026-12-15T08:00:00Z', historicalActiveAvailable: false };
+  let releaseOlderHistory;
+  const olderHistory = new Promise(resolve => { releaseOlderHistory = resolve; });
+  t.after(releaseOlderHistory);
   const server = http.createServer(async (request, response) => {
-    const file = path.basename(new URL(request.url, 'http://localhost').pathname) || 'index.html';
+    const url = new URL(request.url, 'http://localhost');
+    if (url.pathname === historyPath && url.searchParams.get('suiteId') === '8') {
+      response.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+      response.write(JSON.stringify({ ...metadata, records: [record(1, { loggerName: 'New suite logger' })] }) + '\n');
+      await olderHistory;
+      const olderRecord = record(1, { resultId: '23', loggedAt: '2026-10-10T12:00:00Z', loggerName: 'New suite logger' });
+      response.end(JSON.stringify({ ...metadata, records: [olderRecord], warnings: {}, complete: true }) + '\n');
+      return;
+    }
+    const file = path.basename(url.pathname) || 'index.html';
     const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
     try {
       const content = await readFile(path.join(__dirname, '../frontend', file));
@@ -126,9 +140,12 @@ test('one Charts URL load fetches only its suite and displays the interactive hi
     if (url.pathname === '/api/setup/status') json = { adoConnected: true };
     if (url.pathname.startsWith('/api/test-plans/execution-analytics/')) analyticsRequests.push(url);
     if (url.pathname.endsWith('/execution-analytics/history')) {
-      assert.equal(url.searchParams.get('start'), '2026-11-20T16:00:00.000Z');
-      const records = url.searchParams.get('suiteId') === '3' ? rows : [record(1, { loggerName: 'New suite logger' })];
-      json = { records, warnings: {}, observedAt: '2026-12-15T08:00:00Z', historicalActiveAvailable: false };
+      assert.equal(url.searchParams.has('start'), false);
+      if (url.searchParams.get('suiteId') === '8') return route.continue();
+      return route.fulfill({ contentType: 'application/x-ndjson', body: [
+        JSON.stringify({ ...metadata, records: rows }),
+        JSON.stringify({ ...metadata, records: [], warnings: {}, complete: true }),
+      ].join('\n') + '\n' });
     }
     if (url.pathname === '/api/test-plans/read-suite') {
       const scope = new URL(route.request().postDataJSON().url).searchParams;
@@ -149,13 +166,13 @@ test('one Charts URL load fetches only its suite and displays the interactive hi
   const suiteUrl = 'https://dev.azure.com/example/project/_testPlans/charts';
   await chartsUrl.fill(suiteUrl + '?planId=2&suiteId=3');
   const from = page.locator('#executionFrom');
-  await from.fill('2026/12/01');
-  await from.blur();
+  assert.equal(await from.inputValue(), '');
   assert.equal(analyticsRequests.length, 0);
   assert.equal(await page.locator('#executionPlan, #executionSuite').count(), 0);
   await loadCharts.click();
   await page.getByText('Outcome distribution', { exact: true }).waitFor();
   await page.getByRole('button', { name: '2026/12/01 · Blair · 1 results' }).hover();
+  assert.equal(await from.inputValue(), '2026/12/01');
   const tooltip = page.locator('#executionTooltip');
   assert.match(await tooltip.innerText(), /Result Logger: Blair[\s\S]*Results Logged: 1[\s\S]*Daily Total: 2[\s\S]*Contribution: 50.0%[\s\S]*Last updater/);
   await page.locator('#executionAnalyticsHeading').hover();
@@ -182,7 +199,6 @@ test('one Charts URL load fetches only its suite and displays the interactive hi
   const requestSummary = () => analyticsRequests.map(url => [
     url.pathname, url.searchParams.get('planId'), url.searchParams.get('suiteId'),
   ]);
-  const historyPath = '/api/test-plans/execution-analytics/history';
   assert.deepEqual(requestSummary(), [[historyPath, '2', '3']]);
 
   if (process.env.EXECUTION_ANALYTICS_SCREENSHOT) {
@@ -209,8 +225,14 @@ test('one Charts URL load fetches only its suite and displays the interactive hi
   await chartsUrl.fill(suiteUrl + '?suiteId=8&planId=7');
   await loadCharts.click();
   await page.getByRole('button', { name: '2026/12/01 · New suite logger · 1 results' }).waitFor();
+  assert.equal(await from.inputValue(), '2026/12/01');
+  assert.equal(await page.locator('#executionLoading').isVisible(), true);
+  releaseOlderHistory();
+  await page.getByRole('button', { name: '2026/10/10 · New suite logger · 1 results' }).waitFor();
+  assert.equal(await from.inputValue(), '2026/10/10');
   await page.locator('#executionRefresh').click();
-  await page.getByRole('button', { name: '2026/12/01 · New suite logger · 1 results' }).waitFor();
+  await page.getByRole('button', { name: '2026/10/10 · New suite logger · 1 results' }).waitFor();
+  assert.equal(await from.inputValue(), '2026/10/10');
   assert.deepEqual(requestSummary(), [[historyPath, '2', '3'], [historyPath, '7', '8'], [historyPath, '7', '8']]);
   assert.deepEqual(errors, []);
 });

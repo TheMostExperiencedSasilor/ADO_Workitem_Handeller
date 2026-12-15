@@ -1,11 +1,12 @@
+import json
 from datetime import datetime, timezone
 
 import requests
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 
 from routes.test_plan_routes import _positive_id
 from services.ado_session import NOT_CONNECTED_MESSAGE, ado_session_generation, get_ado_client
-from services.test_suite_execution import read_execution_history
+from services.test_suite_execution import iter_execution_history, read_execution_history
 
 
 test_suite_execution_bp = Blueprint(
@@ -19,7 +20,8 @@ def history():
     try:
         plan_id = _positive_id(request.args.get("planId"))
         suite_id = _positive_id(request.args.get("suiteId"))
-        start = datetime.fromisoformat(request.args.get("start", ""))
+        start_value = request.args.get("start")
+        start = datetime.fromisoformat(start_value) if start_value else datetime(1900, 1, 1, tzinfo=timezone.utc)
         if start.tzinfo is None or not 1900 <= start.year or not start < now:
             raise ValueError()
         start = start.astimezone(timezone.utc)
@@ -31,6 +33,18 @@ def history():
         client = get_ado_client()
     except RuntimeError:
         return jsonify({"error": NOT_CONNECTED_MESSAGE}), 400
+    if request.accept_mimetypes.best == "application/x-ndjson":
+        def stream_history():
+            try:
+                for batch in iter_execution_history(client, plan_id, suite_id, start, now):
+                    if generation != ado_session_generation():
+                        yield json.dumps({"error": "The Azure DevOps connection changed. Reload Charts."}) + "\n"
+                        return
+                    yield json.dumps(batch) + "\n"
+            except (requests.RequestException, ValueError):
+                yield json.dumps({"error": "Azure DevOps history could not be retrieved. Try again."}) + "\n"
+
+        return Response(stream_history(), mimetype="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
     try:
         data = read_execution_history(client, plan_id, suite_id, start, now)
     except requests.Timeout:
