@@ -47,11 +47,17 @@ async function loadPlanner() {
   let assignmentResponse;
   let resolveAssignment;
   const context = vm.createContext({
-    performance, console: { info() {} }, setTimeout() {}, requestAnimationFrame(callback) { callback(); },
+    AbortController, performance, console: { info() {} }, setTimeout() {}, requestAnimationFrame(callback) { callback(); },
     window: {
       setInterval() {},
-      addEventListener(name, callback) { windowListeners.set(name, callback); },
-      dispatchEvent(event) { windowListeners.get(event.type)?.(event); },
+      addEventListener(name, callback) {
+        const listeners = windowListeners.get(name) || [];
+        listeners.push(callback);
+        windowListeners.set(name, listeners);
+      },
+      dispatchEvent(event) {
+        for (const listener of windowListeners.get(event.type) || []) listener(event);
+      },
     }, navigator: {},
     CustomEvent: class {
       constructor(type, options = {}) { this.type = type; this.detail = options.detail; }

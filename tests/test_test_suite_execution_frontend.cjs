@@ -88,12 +88,26 @@ test('calendar arithmetic rejects invalid dates and keeps the displayed format',
 });
 
 const browserEnabled = process.env.RUN_BROWSER_TESTS === '1' || Boolean(process.env.TEST_CHROMIUM_PATH);
-test('Charts loads suite history, shows segment-specific hover and filters locally', {
+test('one Charts URL load fetches only its suite and displays the interactive histogram', {
   skip: !browserEnabled && 'Enable Chromium tests with RUN_BROWSER_TESTS=1',
 }, async t => {
   const { chromium } = require('playwright');
+  const historyPath = '/api/test-plans/execution-analytics/history';
+  const metadata = { observedAt: '2026-12-15T08:00:00Z', historicalActiveAvailable: false };
+  let releaseOlderHistory;
+  const olderHistory = new Promise(resolve => { releaseOlderHistory = resolve; });
+  t.after(releaseOlderHistory);
   const server = http.createServer(async (request, response) => {
-    const file = path.basename(new URL(request.url, 'http://localhost').pathname) || 'index.html';
+    const url = new URL(request.url, 'http://localhost');
+    if (url.pathname === historyPath && url.searchParams.get('suiteId') === '8') {
+      response.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+      response.write(JSON.stringify({ ...metadata, records: [record(1, { loggerName: 'New suite logger' })] }) + '\n');
+      await olderHistory;
+      const olderRecord = record(1, { resultId: '23', loggedAt: '2026-10-10T12:00:00Z', loggerName: 'New suite logger' });
+      response.end(JSON.stringify({ ...metadata, records: [olderRecord], warnings: {}, complete: true }) + '\n');
+      return;
+    }
+    const file = path.basename(url.pathname) || 'index.html';
     const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
     try {
       const content = await readFile(path.join(__dirname, '../frontend', file));
@@ -112,7 +126,7 @@ test('Charts loads suite history, shows segment-specific hover and filters local
   await page.clock.setFixedTime(new Date('2026-12-15T08:00:00Z'));
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  let historyRequests = 0;
+  const analyticsRequests = [];
   const rows = [
     record(1, { loggedAt: '2026-11-30T17:00:00Z' }),
     record(1, { resultId: '2', loggerId: 'blair', loggerName: 'Blair', loggerSource: 'lastUpdate' }),
@@ -124,33 +138,41 @@ test('Charts loads suite history, shows segment-specific hover and filters local
     const url = new URL(route.request().url());
     let json = { status: 'ok' };
     if (url.pathname === '/api/setup/status') json = { adoConnected: true };
-    if (url.pathname.endsWith('/execution-analytics/plans')) json = { items: [{ id: 2, name: 'Release Plan' }] };
-    if (url.pathname.endsWith('/plans/2/suites')) json = { items: [{ id: 3, name: 'Regression Suite' }] };
+    if (url.pathname.startsWith('/api/test-plans/execution-analytics/')) analyticsRequests.push(url);
     if (url.pathname.endsWith('/execution-analytics/history')) {
-      assert.equal(url.searchParams.get('planId'), '2');
-      assert.equal(url.searchParams.get('suiteId'), '3');
-      assert.equal(url.searchParams.get('start'), '2026-11-20T16:00:00.000Z');
-      historyRequests += 1;
-      json = { records: rows, warnings: {}, observedAt: '2026-12-15T08:00:00Z', historicalActiveAvailable: false };
+      assert.equal(url.searchParams.has('start'), false);
+      if (url.searchParams.get('suiteId') === '8') return route.continue();
+      return route.fulfill({ contentType: 'application/x-ndjson', body: [
+        JSON.stringify({ ...metadata, records: rows }),
+        JSON.stringify({ ...metadata, records: [], warnings: {}, complete: true }),
+      ].join('\n') + '\n' });
     }
-    if (url.pathname === '/api/test-plans/read-suite') json = {
-      planId: 2, suiteId: 3, testPoints: [{ outcome: 'Passed', tester: 'Assigned tester' }],
-    };
+    if (url.pathname === '/api/test-plans/read-suite') {
+      const scope = new URL(route.request().postDataJSON().url).searchParams;
+      if (!scope.has('suiteId')) return route.fulfill({ status: 400, json: { error: 'suiteId is missing' } });
+      json = {
+        planId: Number(scope.get('planId')), suiteId: Number(scope.get('suiteId')),
+        testPoints: [{ outcome: 'Passed', tester: 'Assigned tester' }],
+      };
+    }
     await route.fulfill({ json });
   });
 
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.getByRole('tab', { name: 'Test Results', exact: true }).click();
   await page.locator('#testResultsChartsTab').click();
-  await page.locator('#testChartsUrl').fill('https://dev.azure.com/example/project/_testPlans/charts?planId=2&suiteId=3');
-  await page.locator('#loadTestChartsButton').click();
-  await page.getByText('Outcome distribution', { exact: true }).waitFor();
+  const chartsUrl = page.locator('#testChartsUrl');
+  const loadCharts = page.locator('#loadTestChartsButton');
+  const suiteUrl = 'https://dev.azure.com/example/project/_testPlans/charts';
+  await chartsUrl.fill(suiteUrl + '?planId=2&suiteId=3');
   const from = page.locator('#executionFrom');
-  await from.fill('2026/12/01');
-  await from.blur();
-  await page.locator('#executionPlan').selectOption('2');
-  await page.locator('#executionSuite').selectOption('3');
+  assert.equal(await from.inputValue(), '');
+  assert.equal(analyticsRequests.length, 0);
+  assert.equal(await page.locator('#executionPlan, #executionSuite').count(), 0);
+  await loadCharts.click();
+  await page.getByText('Outcome distribution', { exact: true }).waitFor();
   await page.getByRole('button', { name: '2026/12/01 · Blair · 1 results' }).hover();
+  assert.equal(await from.inputValue(), '2026/12/01');
   const tooltip = page.locator('#executionTooltip');
   assert.match(await tooltip.innerText(), /Result Logger: Blair[\s\S]*Results Logged: 1[\s\S]*Daily Total: 2[\s\S]*Contribution: 50.0%[\s\S]*Last updater/);
   await page.locator('#executionAnalyticsHeading').hover();
@@ -174,8 +196,10 @@ test('Charts loads suite history, shows segment-specific hover and filters local
   assert.equal(await page.locator('.execution-day').count(), 5);
   await page.locator('#executionThreshold').fill('8');
   assert.equal(await page.locator('#executionHistory tr').count(), 1);
-  assert.equal(historyRequests, 1);
-  assert.deepEqual(errors, []);
+  const requestSummary = () => analyticsRequests.map(url => [
+    url.pathname, url.searchParams.get('planId'), url.searchParams.get('suiteId'),
+  ]);
+  assert.deepEqual(requestSummary(), [[historyPath, '2', '3']]);
 
   if (process.env.EXECUTION_ANALYTICS_SCREENSHOT) {
     await fromFilter.fill('2026/12/01');
@@ -188,4 +212,27 @@ test('Charts loads suite history, shows segment-specific hover and filters local
     await page.getByRole('button', { name: '2026/12/03 · Blair · 1 results' }).hover();
     await page.locator('.execution-analytics').screenshot({ path: process.env.EXECUTION_ANALYTICS_SCREENSHOT });
   }
+
+  await from.fill('2026/12/01');
+  await from.blur();
+  await chartsUrl.fill(suiteUrl + '?planId=7');
+  assert.equal(await page.locator('#executionContent').isVisible(), false);
+  assert.equal(await page.locator('#executionRefresh').isDisabled(), true);
+  await loadCharts.click();
+  await page.getByText('suiteId is missing', { exact: true }).waitFor();
+  assert.deepEqual(requestSummary(), [[historyPath, '2', '3']]);
+
+  await chartsUrl.fill(suiteUrl + '?suiteId=8&planId=7');
+  await loadCharts.click();
+  await page.getByRole('button', { name: '2026/12/01 · New suite logger · 1 results' }).waitFor();
+  assert.equal(await from.inputValue(), '2026/12/01');
+  assert.equal(await page.locator('#executionLoading').isVisible(), true);
+  releaseOlderHistory();
+  await page.getByRole('button', { name: '2026/10/10 · New suite logger · 1 results' }).waitFor();
+  assert.equal(await from.inputValue(), '2026/10/10');
+  await page.locator('#executionRefresh').click();
+  await page.getByRole('button', { name: '2026/10/10 · New suite logger · 1 results' }).waitFor();
+  assert.equal(await from.inputValue(), '2026/10/10');
+  assert.deepEqual(requestSummary(), [[historyPath, '2', '3'], [historyPath, '7', '8'], [historyPath, '7', '8']]);
+  assert.deepEqual(errors, []);
 });

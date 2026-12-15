@@ -163,14 +163,12 @@
         <section class="chart-card execution-analytics" aria-labelledby="executionAnalyticsHeading">
           <h3 id="executionAnalyticsHeading">Test Suite Execution Analytics</h3>
           <form id="executionAnalyticsForm" class="execution-controls">
-            <label>Test Plan<select id="executionPlan"><option value="">Select a plan</option></select></label>
-            <label>Test Suite<select id="executionSuite" disabled><option value="">Select a suite</option></select></label>
-            <label>From<input id="executionFrom" type="text" placeholder="YYYY/MM/DD" required></label>
+            <label>From<input id="executionFrom" type="text" placeholder="Auto-detect"></label>
             <label>Through<input id="executionThrough" type="text" placeholder="YYYY/MM/DD" required></label>
             <label>Inactivity (days)<input id="executionThreshold" type="number" min="1" max="10" step="1" value="5" required></label>
-            <button id="executionRefresh" type="submit">Refresh</button>
+            <button id="executionRefresh" type="submit" disabled>Refresh</button>
           </form>
-          <p id="executionStatus" class="mini-status" role="status">Select a plan and suite to load execution history.</p>
+          <p id="executionStatus" class="mini-status" role="status">Load Charts to see execution history for the suite in the URL.</p>
           <progress id="executionLoading" aria-label="Loading test suite execution history" hidden></progress>
           <div id="executionContent" hidden>
             <p id="executionCoverage" class="chart-note"></p>

@@ -4,6 +4,7 @@
   const heading = document.querySelector('#testResultsContext');
   if (!heading) return;
   const inputs = new Set();
+  const urlListeners = new Set();
   let url = '';
 
   function setUrl(value) {
@@ -11,6 +12,7 @@
     url = value;
     for (const input of inputs) input.value = value;
     heading.textContent = 'Load a suite to display its Test Plan and Test Suite names.';
+    for (const listener of urlListeners) listener(value);
   }
 
   function registerUrl(input) {
@@ -28,7 +30,7 @@
     heading.textContent = `Test Plan: ${data.planName} (${data.planId}) \u00b7 Test Suite: ${data.suiteName} (${data.suiteId})`;
   }
 
-  window.TestResultsContext = { registerUrl, update };
+  window.TestResultsContext = { registerUrl, update, subscribeUrl: listener => urlListeners.add(listener) };
   registerUrl(document.querySelector('#testPlanUrl'));
   registerUrl(document.querySelector('#testChartsUrl'));
   window.addEventListener('ado-connection-changed', () => {

@@ -8,6 +8,8 @@
   const testerHost = document.querySelector('#testerChart');
   const totalLabel = document.querySelector('#outcomeChartTotal');
   let chartContext = null;
+  let chartRequest;
+  let sourceUrl = '';
   if (!form || !urlInput || !loadButton || !status || !content || !outcomeHost || !testerHost) return;
 
   const outcomeOrder = ['Passed', 'Failed', 'Timeout', 'Blocked', 'Not Run', 'Other'];
@@ -139,6 +141,16 @@
     content.hidden = false;
   }
 
+  function clearCharts() {
+    chartRequest?.abort();
+    chartRequest = null;
+    chartContext = null;
+    sourceUrl = '';
+    content.hidden = true;
+    loadButton.disabled = false;
+    window.TestSuiteExecution?.clear();
+  }
+
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (loadButton.disabled) return;
@@ -148,27 +160,46 @@
       return;
     }
 
+    clearCharts();
+    sourceUrl = url;
+    const controller = new AbortController();
+    chartRequest = controller;
     loadButton.disabled = true;
-    content.hidden = true;
     setStatus('Loading chart data…');
     try {
       const response = await fetch('/api/test-plans/read-suite', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url }),
+        signal: controller.signal,
       });
       const data = await response.json().catch(() => ({}));
+      if (controller.signal.aborted) return;
       if (!response.ok) throw new Error(data.error || 'Unable to load chart data.');
       chartContext = data;
       window.TestResultsContext?.update(data, url);
       renderCharts(data);
       window.TestSuiteState?.publish('charts', data);
       setStatus('Charts loaded for Test Plan ' + data.planId + ', Suite ' + data.suiteId + '.');
+      window.TestSuiteExecution?.loadSuite(data);
     } catch (error) {
-      setStatus(error.message || 'Unable to load chart data.', true);
+      if (!controller.signal.aborted) setStatus(error.message || 'Unable to load chart data.', true);
     } finally {
-      loadButton.disabled = false;
+      if (chartRequest === controller) {
+        chartRequest = null;
+        loadButton.disabled = false;
+      }
     }
+  });
+  window.TestResultsContext?.subscribeUrl?.(url => {
+    if (!sourceUrl || sourceUrl === url.trim()) return;
+    clearCharts();
+    setStatus('Load Charts to display the suite in the URL.');
+  });
+  window.addEventListener?.('ado-connection-changed', () => {
+    if (!sourceUrl) return;
+    clearCharts();
+    setStatus('Load Charts to display the suite in the URL.');
   });
   window.TestSuiteState?.subscribe('charts', (suite) => {
     if (!chartContext || chartContext.planId !== suite.planId

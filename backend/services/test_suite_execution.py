@@ -1,5 +1,6 @@
 """Read and normalize suite execution records without treating edits as executions."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 from datetime import datetime, timezone
 
 import requests
@@ -79,35 +80,85 @@ def normalize_result(result, run, plan_id, suite_id, points):
     }, None
 
 
-def read_execution_history(client, plan_id, suite_id, start, end):
+def iter_execution_history(client, plan_id, suite_id, start, end, *, preview=True):
     points = {
         reference_id(point): point
         for point in client._read_test_plan_pages(f"Plans/{plan_id}/Suites/{suite_id}/TestPoint")
         if reference_id(point)
     }
-    runs = list(client.list_test_runs_for_plan(plan_id, start, end))
+    latest_runs = set()
+    for point in points.values():
+        run_id = (point.get("results") or {}).get("lastTestRunId")
+        if str(run_id).isdigit() and int(run_id) > 0:
+            latest_runs.add(int(run_id))
 
-    def read_results(run):
+    warnings = {"failedRuns": 0, "unverifiedMembership": 0, "missingRecordData": 0}
+    observed_at = end.isoformat()
+    preview_results = {}
+    emitted = set()
+    workers = 6
+
+    def read_results(run, session):
+        run_id = int(run["id"])
+        if run_id in preview_results:
+            return preview_results.pop(run_id)
         try:
-            return client.list_test_results(int(run["id"]))
+            return client.list_test_results(run_id, session=session)
         except (requests.RequestException, ValueError):
             return None
 
-    warnings = {"failedRuns": 0, "unverifiedMembership": 0, "missingRecordData": 0}
-    records = {}
-    start_iso, end_iso = start.isoformat(), end.isoformat()
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        for run, results in zip(runs, pool.map(read_results, runs)):
-            if results is None:
-                warnings["failedRuns"] += 1
-                continue
-            for result in results:
-                record, issue = normalize_result(result, run, plan_id, suite_id, points)
-                if issue:
-                    warnings[issue] += 1
-                if record and start_iso <= record["loggedAt"] <= end_iso:
-                    records[(record["runId"], record["resultId"])] = record
-    return {
-        "records": list(records.values()), "warnings": warnings, "observedAt": end_iso,
-        "historicalActiveAvailable": False,
-    }
+    def scan(runs, pool, *, preview=False):
+        candidates = [
+            run for run in runs
+            if reference_id(run.get("plan")) in (None, str(plan_id))
+        ]
+        for index in range(0, len(candidates), workers):
+            pending = {
+                pool.submit(read_results, run, session): run
+                for run, session in zip(candidates[index:index + workers], sessions)
+            }
+            for future in as_completed(pending):
+                run = pending[future]
+                results = future.result()
+                if results is None:
+                    # Runs hinted by points get another chance when the plan lists them.
+                    if not preview:
+                        warnings["failedRuns"] += 1
+                    continue
+                if preview:
+                    preview_results[int(run["id"])] = results
+                records = {}
+                for result in results:
+                    if (preview and reference_id(result.get("testPoint")) not in points
+                            and reference_id(result.get("testPlan")) != str(plan_id)):
+                        continue
+                    record, issue = normalize_result(result, run, plan_id, suite_id, points)
+                    if issue and not preview:
+                        warnings[issue] += 1
+                    if record and start <= parse_timestamp(record["loggedAt"]) <= end:
+                        key = (record["runId"], record["resultId"])
+                        if key not in emitted:
+                            emitted.add(key)
+                            records[key] = record
+                if records:
+                    yield {"records": list(records.values()), "observedAt": observed_at}
+
+    with ExitStack() as stack:
+        sessions = [stack.enter_context(requests.Session()) for _ in range(workers)]
+        listing_session = stack.enter_context(requests.Session())
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=workers))
+        # Seed the histogram with runs already known to contain points of this suite.
+        if preview:
+            recent = sorted(latest_runs, reverse=True)[:workers]
+            yield from scan([{"id": run_id} for run_id in recent], pool, preview=True)
+        for runs in client.iter_test_run_pages(plan_id, session=listing_session):
+            yield from scan(runs, pool)
+    yield {"records": [], "warnings": warnings, "observedAt": observed_at,
+           "historicalActiveAvailable": False, "complete": True}
+
+
+def read_execution_history(client, plan_id, suite_id, start, end):
+    records = []
+    for batch in iter_execution_history(client, plan_id, suite_id, start, end, preview=False):
+        records.extend(batch["records"])
+    return {**batch, "records": records}
