@@ -4,7 +4,7 @@
   const form = document.querySelector('#executionAnalyticsForm');
   if (!form) return;
   const {
-    localDay, formatDay, parseDay, localMidnight, detectRounds, loggerKey, loggerColor, loggerOptions, dailyActivity,
+    localDay, formatDay, parseDay, detectRounds, loggerKey, loggerColor, loggerOptions, dailyActivity,
   } = window.TestSuiteExecutionModel;
   const byId = name => document.getElementById('execution' + name);
   const from = byId('From');
@@ -19,12 +19,6 @@
   const timeline = byId('Timeline');
   const PAGE_DAYS = 90;
   const endpoint = '/api/test-plans/execution-analytics';
-  const columns = [
-    ['Round', round => round.number], ['Start Date', round => round.start],
-    ['End Date', round => round.end], ['Duration (days)', round => round.duration],
-    ['Active Testing Days', round => round.activeDays], ['Results Logged', round => round.records.length],
-    ['Completion', round => round.completion], ['Status', round => round.status],
-  ];
   const sources = {
     creation: 'Identity recorded at creation',
     lastUpdate: 'Last updater · original logger unverified',
@@ -41,7 +35,8 @@
   let visibleRounds = [];
   let hiddenLoggers = new Set();
   let page = 0;
-  let sort = { column: 1, direction: -1 };
+  let focusedDay = null;
+  let timelineScrollLeft = 0;
   let tooltipTarget;
 
   const loggerFilter = window.MultiSelectFilter.create({
@@ -84,6 +79,7 @@
     from.value = '';
     through.value = formatDay(localDay(Date.now()));
     roundSelect.value = '';
+    focusedDay = null;
     page = 0;
     hiddenLoggers = new Set();
     loggerFilter.clear();
@@ -265,67 +261,24 @@
 
   function selectRound(id) {
     roundSelect.value = id;
+    focusedDay = null;
     page = 0;
-    render();
+    render({ scrollToStart: true });
   }
 
-  function renderHistory() {
-    const header = element('tr');
-    const body = document.createDocumentFragment();
-    const ordered = [...visibleRounds].sort((a, b) => {
-      const getValue = columns[sort.column][1];
-      const left = getValue(a);
-      const right = getValue(b);
-      if (left === right) return b.start - a.start;
-      if (left == null || right == null) return left == null ? 1 : -1;
-      return (left > right ? 1 : -1) * sort.direction;
-    });
+  function focusDay(day) {
+    timelineScrollLeft = timeline.scrollLeft;
+    focusedDay = day;
+    render({ scrollToStart: true });
+    byId('ResetFocus').focus({ preventScroll: true });
+  }
 
-    columns.forEach(([name], index) => {
-      const th = element('th');
-      th.scope = 'col';
-      if (sort.column === index) th.setAttribute('aria-sort', sort.direction > 0 ? 'ascending' : 'descending');
-      const button = element('button', 'execution-sort', name);
-      button.type = 'button';
-      button.onclick = () => {
-        sort = { column: index, direction: sort.column === index ? -sort.direction : 1 };
-        renderHistory();
-        byId('HistoryHeaders').querySelectorAll('button')[index].focus({ preventScroll: true });
-      };
-      th.append(button);
-      header.append(th);
-    });
-
-    for (const round of ordered) {
-      const row = element('tr');
-      row.classList.toggle('execution-selected', round.id === roundSelect.value);
-      const label = element('button', 'execution-sort', `Round ${round.number}`);
-      label.type = 'button';
-      label.setAttribute('aria-pressed', String(round.id === roundSelect.value));
-      row.onclick = () => {
-        selectRound(round.id);
-        [...byId('History').querySelectorAll('button')].find(button => button.textContent === label.textContent)
-          ?.focus({ preventScroll: true });
-      };
-      const first = element('td');
-      first.append(label);
-      row.append(first);
-      const status = round.partialStart ? `${round.status} · Partial start` : round.status;
-      for (const value of [formatDay(round.start), formatDay(round.end), daysLabel(round),
-        round.activeDays, round.records.length, round.completion == null ? 'Unavailable' : `${round.completion}%`, status]) {
-        row.append(element('td', '', value));
-      }
-      body.append(row);
-    }
-    if (!ordered.length) {
-      const row = element('tr');
-      const cell = element('td', '', 'No rounds overlap this date range.');
-      cell.colSpan = columns.length;
-      row.append(cell);
-      body.append(row);
-    }
-    byId('HistoryHeaders').replaceChildren(header);
-    byId('History').replaceChildren(body);
+  function resetFocus() {
+    const previousDay = focusedDay;
+    focusedDay = null;
+    render();
+    timeline.scrollLeft = timelineScrollLeft;
+    timeline.querySelector(`[data-focus-day="${previousDay}"]`)?.focus({ preventScroll: true });
   }
 
   function hideTooltip() {
@@ -347,7 +300,7 @@
     tooltip.style.top = Math.max(0, targetRect.top - parentRect.top - tooltip.offsetHeight - 8) + 'px';
   }
 
-  function renderLegend(options) {
+  function renderLegend(options, focusedSegments) {
     const active = document.activeElement?.dataset.executionLogger;
     const fragment = document.createDocumentFragment();
     for (const { value, label } of options) {
@@ -358,6 +311,11 @@
       const swatch = element('span', 'chart-legend-swatch');
       swatch.style.backgroundColor = loggerColor(value);
       button.append(swatch, element('span', '', label));
+      if (focusedSegments) {
+        const count = focusedSegments.get(value).count;
+        button.append(element('strong', 'execution-legend-count', count));
+        button.setAttribute('aria-label', `${label} · ${count} ${count === 1 ? 'result' : 'results'}`);
+      }
       button.onclick = () => {
         if (hiddenLoggers.has(value)) hiddenLoggers.delete(value);
         else hiddenLoggers.add(value);
@@ -380,14 +338,23 @@
     for (const { day, total, segments } of days) {
       const date = formatDay(day);
       const column = element('div', 'execution-day');
-      const marker = markers.get(day)?.join(' · ');
-      const label = element('span', 'execution-date', date);
+      const marker = markers.get(day);
+      const canFocus = total > 0 && focusedDay === null;
+      const label = element(canFocus ? 'button' : 'span', 'execution-date', date);
+      if (canFocus) {
+        column.classList.add('execution-day-focusable');
+        label.type = 'button';
+        label.dataset.focusDay = day;
+        label.setAttribute('aria-label', `Focus on ${date}`);
+        column.onclick = () => focusDay(day);
+      }
       const bar = element('div', 'execution-bar');
       if (marker) {
         const boundary = element('button', 'execution-marker', '◆');
         boundary.type = 'button';
-        boundary.setAttribute('aria-label', `${date} · ${marker}`);
-        boundary.onmouseenter = boundary.onfocus = () => showTooltip(boundary, date, [marker]);
+        boundary.setAttribute('aria-label', `${date} · ${marker.map(item => item.heading).join(' · ')}`);
+        boundary.onmouseenter = boundary.onfocus = () => showTooltip(boundary, date,
+          marker.flatMap(item => [item.heading, item.details]));
         boundary.onmouseleave = boundary.onblur = hideTooltip;
         column.classList.add('execution-boundary');
         column.append(boundary);
@@ -399,6 +366,9 @@
         segment.style.height = (count / scale) * 100 + '%';
         segment.style.backgroundColor = loggerColor(key);
         segment.setAttribute('aria-label', `${date} · ${name} · ${count} results`);
+        if (focusedDay !== null && count / scale >= 0.08) {
+          segment.append(element('span', 'execution-segment-label', `${name} · ${count}`));
+        }
         const contribution = ((count / total) * 100).toFixed(1);
         const lines = [`Result Logger: ${name}`, `Results Logged: ${count}`,
           `Daily Total: ${total}`, `Contribution: ${contribution}%`,
@@ -414,6 +384,7 @@
   }
 
   function render({ scrollToStart = false } = {}) {
+    if (!range || !cache) return;
     hideTooltip();
     const selected = visibleRounds.find(round => round.id === roundSelect.value);
     const shown = selected ? [selected] : visibleRounds;
@@ -430,28 +401,52 @@
     const loggerIds = new Set(records.map(loggerKey));
     const visible = key => loggerFilter.matches(key) && !hiddenLoggers.has(key);
     const markers = new Map();
-    const mark = (date, name) => markers.set(date, [...(markers.get(date) || []), name]);
     for (const round of shown) {
-      mark(round.start, `Round ${round.number} ${round.partialStart ? 'first observed' : 'start'}`);
-      if (round.end != null) mark(round.end, `Round ${round.number} end (${round.status})`);
+      const title = `Round ${round.number}`;
+      const details = [
+        round.status, `${daysLabel(round)} calendar days`, `${round.activeDays} active days`,
+        `${round.records.length} results`,
+      ].join(' · ');
+      const mark = (date, label) => {
+        const marker = { heading: `${title} ${label}`, details };
+        markers.set(date, [...(markers.get(date) || []), marker]);
+      };
+      mark(round.start, round.partialStart ? 'first observed' : 'start');
+      if (round.end != null) mark(round.end, 'end');
     }
     const chartEnd = hideTrailingIdle.checked ? (lastActivity ?? end) : end;
     const lastPage = Math.floor((chartEnd - start) / PAGE_DAYS);
     page = Math.min(page, lastPage);
     const pageStart = start + page * PAGE_DAYS;
     const pageEnd = Math.min(chartEnd, pageStart + PAGE_DAYS - 1);
-    const days = dailyActivity(records, pageStart, pageEnd, visible);
+    if (focusedDay !== null && (focusedDay < start || focusedDay > chartEnd)) focusedDay = null;
+    const focused = focusedDay !== null;
+    const days = focused ? dailyActivity(records, focusedDay, focusedDay, visible)
+      : dailyActivity(records, pageStart, pageEnd, visible);
     const count = records.reduce((total, record) => total + Number(visible(loggerKey(record))), 0);
+    const focusedActivity = focused ? dailyActivity(records, focusedDay, focusedDay, () => true)[0] : null;
+    const legendIds = focused ? focusedActivity.segments : loggerIds;
     renderMetrics(selected, shown, count);
-    renderLegend(contributors.filter(({ value }) => loggerIds.has(value) && loggerFilter.matches(value)));
+    renderLegend(contributors.filter(({ value }) => legendIds.has(value) && loggerFilter.matches(value)),
+      focusedActivity?.segments);
+    byId('Plot').classList.toggle('execution-plot-focused', focused);
+    byId('ResetFocus').hidden = !focused;
+    const summary = byId('DaySummary');
+    summary.hidden = !focused;
+    if (focused) {
+      const { total, visibleTotal } = days[0];
+      const results = `${total} ${total === 1 ? 'result' : 'results'} logged`;
+      const visibleLabel = visibleTotal === total ? '' : ` · ${visibleTotal} visible`;
+      summary.textContent = `${formatDay(focusedDay)} · ${results}${visibleLabel}`;
+    }
     renderBars(days, names, markers);
-    byId('ChartStatus').textContent = count === 0 ? 'No results to chart for the current filters.' : '';
-    byId('Navigation').hidden = lastPage === 0;
+    byId('ChartStatus').textContent = (focused ? days[0].visibleTotal : count) === 0
+      ? 'No results to chart for the current filters.' : '';
+    byId('Navigation').hidden = focused || lastPage === 0;
     byId('Earlier').disabled = page === 0;
     byId('Later').disabled = page >= lastPage;
     byId('Period').textContent = `${formatDay(pageStart)} to ${formatDay(pageEnd)}`;
     if (scrollToStart) timeline.scrollLeft = 0;
-    renderHistory();
   }
 
   function bindCalendar(field, picker, button) {
@@ -487,6 +482,10 @@
   through.addEventListener('change', () => {
     page = 0;
     showHistory();
+  });
+  byId('ResetFocus').addEventListener('click', resetFocus);
+  byId('Plot').addEventListener('keydown', event => {
+    if (event.key === 'Escape' && focusedDay !== null) resetFocus();
   });
   threshold.addEventListener('input', detect);
   hideTrailingIdle.addEventListener('change', () => render());
