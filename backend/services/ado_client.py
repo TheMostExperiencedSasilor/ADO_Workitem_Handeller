@@ -1,5 +1,8 @@
 import base64
 import re
+import time
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote, unquote
 from uuid import UUID
@@ -100,8 +103,9 @@ class AdoClient:
         self, path: str, diagnostics: dict | None = None, test_point_ids: list[int] | None = None,
     ) -> list[dict[str, Any]]:
         """Follow ADO continuation headers without following payload URLs."""
-        params = {"api-version": self.config.ado_api_version, "isRecursive": "false",
-                  "returnIdentityRef": "true"}
+        params = {"api-version": self.config.ado_api_version}
+        if path.rsplit("/", 1)[-1].casefold() in {"testpoint", "testcase"}:
+            params.update(isRecursive="false", returnIdentityRef="true")
         if test_point_ids:
             filtered = {**params, "testPointIds": ",".join(map(str, test_point_ids))}
             prepared = requests.Request(
@@ -433,28 +437,78 @@ class AdoClient:
         response.raise_for_status()
         return response.json()
 
+    def _get_test_history_page(self, path, params):
+        """Read one page, retrying short throttles and transient upstream failures."""
+        for attempt in range(3):
+            try:
+                response = requests.get(
+                    f"{self.base_url}/_apis/test/{path}", headers=self.headers,
+                    params={"api-version": self.config.ado_api_version, **params},
+                    timeout=30, allow_redirects=False,
+                )
+            except (requests.ConnectionError, requests.Timeout):
+                if attempt == 2:
+                    raise
+                time.sleep(2 ** attempt)
+                continue
+            if attempt < 2 and response.status_code in {429, 500, 502, 503, 504}:
+                delay = response.headers.get("Retry-After")
+                try:
+                    seconds = int(delay) if delay else 2 ** attempt
+                except ValueError:
+                    try:
+                        seconds = (parsedate_to_datetime(delay) - datetime.now(timezone.utc)).total_seconds()
+                    except (TypeError, ValueError):
+                        seconds = 2 ** attempt
+                if seconds <= 10:
+                    time.sleep(max(0, seconds))
+                    continue
+            response.raise_for_status()
+            if response.status_code != 200:
+                raise ValueError("Unexpected Azure DevOps test history response.")
+            data = response.json()
+            values = data.get("value") if isinstance(data, dict) else None
+            if not isinstance(values, list) or any(not isinstance(item, dict) for item in values):
+                raise ValueError("Invalid Azure DevOps test history response.")
+            return values, response.headers.get("x-ms-continuationtoken")
+
+    def list_test_runs_for_plan(self, plan_id: int, start: datetime, end: datetime):
+        """Query by run modification time and use ADO's opaque continuation tokens."""
+        runs = {}
+        while start < end:
+            stop = min(start + timedelta(days=7), end)
+            params = {"planIds": plan_id, "$top": 100,
+                      "minLastUpdatedDate": start.isoformat(), "maxLastUpdatedDate": stop.isoformat()}
+            tokens = set()
+            while True:
+                page, token = self._get_test_history_page("runs", params)
+                for run in page:
+                    run_id = int(run.get("id") or 0)
+                    if run_id <= 0:
+                        raise ValueError("Azure DevOps returned an invalid test run ID.")
+                    runs[run_id] = run
+                if not token:
+                    break
+                if token in tokens:
+                    raise ValueError("Repeated Azure DevOps continuation token.")
+                tokens.add(token)
+                params["continuationToken"] = token
+            start = stop
+        return runs.values()
+
     def list_test_results(self, run_id: int) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         skip = 0
+        pages = set()
         while True:
-            response = requests.get(
-                f"{self.base_url}/_apis/test/Runs/{int(run_id)}/results",
-                headers=self.headers,
-                params={
-                    "api-version": self.config.ado_api_version,
-                    "$skip": skip,
-                    "$top": 1000,
-                },
-                timeout=30,
-            )
-            response.raise_for_status()
-            data = response.json()
-            values = data.get("value", []) if isinstance(data, dict) else []
-            if not isinstance(values, list):
-                raise ValueError("Azure DevOps returned invalid test-run results.")
+            values, _ = self._get_test_history_page(f"Runs/{int(run_id)}/results", {"$skip": skip, "$top": 1000})
             items.extend(values)
             if len(values) < 1000:
                 return items
+            page_ids = tuple(str(result.get("id")) for result in values)
+            if page_ids in pages:
+                raise ValueError("Repeated Azure DevOps test results page.")
+            pages.add(page_ids)
             skip += len(values)
 
     def update_test_results(
