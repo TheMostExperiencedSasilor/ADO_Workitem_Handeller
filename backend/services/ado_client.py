@@ -103,9 +103,8 @@ class AdoClient:
         self, path: str, diagnostics: dict | None = None, test_point_ids: list[int] | None = None,
     ) -> list[dict[str, Any]]:
         """Follow ADO continuation headers without following payload URLs."""
-        params = {"api-version": self.config.ado_api_version}
-        if path.rsplit("/", 1)[-1].casefold() in {"testpoint", "testcase"}:
-            params.update(isRecursive="false", returnIdentityRef="true")
+        params = {"api-version": self.config.ado_api_version, "isRecursive": "false",
+                  "returnIdentityRef": "true"}
         if test_point_ids:
             filtered = {**params, "testPointIds": ",".join(map(str, test_point_ids))}
             prepared = requests.Request(

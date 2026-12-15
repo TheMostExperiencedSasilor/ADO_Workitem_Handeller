@@ -7,11 +7,10 @@
     localDay, formatDay, parseDay, localMidnight, detectRounds, loggerKey, loggerColor, loggerOptions, dailyActivity,
   } = window.TestSuiteExecutionModel;
   const byId = name => document.getElementById('execution' + name);
-  const plan = byId('Plan');
-  const suite = byId('Suite');
   const from = byId('From');
   const through = byId('Through');
   const threshold = byId('Threshold');
+  const refresh = byId('Refresh');
   const roundSelect = byId('Round');
   const content = byId('Content');
   const loading = byId('Loading');
@@ -32,10 +31,8 @@
     unknown: 'Logger identity unavailable',
   };
 
-  let planRequest;
-  let suiteRequest;
+  let suiteContext;
   let historyRequest;
-  let plansLoaded = false;
   let cache;
   let range;
   let rounds = [];
@@ -66,24 +63,17 @@
     byId('Status').classList.toggle('error', error);
   }
 
-  async function get(path, controller) {
-    const response = await fetch(endpoint + path, { signal: controller.signal, cache: 'no-store' });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || 'Unable to read Azure DevOps execution data.');
-    return data;
-  }
-
   function setOptions(select, placeholder, options) {
     const selected = select.value;
     select.replaceChildren(new Option(placeholder, ''), ...options.map(({ id, name }) => new Option(name, id)));
     if ([...select.options].some(option => option.value === selected)) select.value = selected;
   }
 
-  const selectionOptions = items => items.map(item => ({ id: item.id, name: `${item.name} (${item.id})` }));
-
-  function resetHistory() {
+  function clear() {
     historyRequest?.abort();
     historyRequest = null;
+    suiteContext = null;
+    refresh.disabled = true;
     loading.hidden = true;
     content.hidden = true;
     hideTooltip();
@@ -91,49 +81,7 @@
     roundSelect.value = '';
     hiddenLoggers = new Set();
     loggerFilter.clear();
-  }
-
-  async function loadPlans() {
-    if (plansLoaded || planRequest) return;
-    const controller = new AbortController();
-    planRequest = controller;
-    setStatus('Retrieving test plans…');
-    try {
-      const { items } = await get('/plans', controller);
-      if (controller.signal.aborted) return;
-      setOptions(plan, 'Select a plan', selectionOptions(items));
-      plansLoaded = true;
-      setStatus(items.length ? 'Select a plan and suite to load execution history.' : 'No test plans are available.');
-    } catch (error) {
-      if (!controller.signal.aborted) setStatus(error.message, true);
-    } finally {
-      if (planRequest === controller) planRequest = null;
-    }
-  }
-
-  async function loadSuites() {
-    resetHistory();
-    suiteRequest?.abort();
-    suite.disabled = true;
-    setOptions(suite, 'Select a suite', []);
-    if (!plan.value) {
-      setStatus('Select a test plan.');
-      return;
-    }
-    const controller = new AbortController();
-    suiteRequest = controller;
-    setStatus('Retrieving test suites…');
-    try {
-      const { items } = await get(`/plans/${plan.value}/suites`, controller);
-      if (controller.signal.aborted) return;
-      setOptions(suite, 'Select a suite', selectionOptions(items));
-      suite.disabled = !items.length;
-      setStatus(items.length ? 'Select a test suite.' : 'This plan contains no test suites.');
-    } catch (error) {
-      if (!controller.signal.aborted) setStatus(error.message, true);
-    } finally {
-      if (suiteRequest === controller) suiteRequest = null;
-    }
+    setStatus('Load Charts to see execution history for the suite in the URL.');
   }
 
   function dateRange() {
@@ -148,7 +96,7 @@
   }
 
   async function loadHistory(force = false) {
-    if (!plan.value || !suite.value) return;
+    if (!suiteContext) return;
     range = dateRange();
     if (!range) {
       historyRequest?.abort();
@@ -169,10 +117,12 @@
     content.hidden = true;
     loading.hidden = false;
     setStatus('Retrieving test runs and results from Azure DevOps…');
-    const params = new URLSearchParams({ planId: plan.value, suiteId: suite.value, start: localMidnight(coverageStart) });
+    const params = new URLSearchParams({ ...suiteContext, start: localMidnight(coverageStart) });
     try {
-      const result = await get(`/history?${params}`, controller);
+      const response = await fetch(`${endpoint}/history?${params}`, { signal: controller.signal, cache: 'no-store' });
+      const result = await response.json().catch(() => ({}));
       if (controller.signal.aborted) return;
+      if (!response.ok) throw new Error(result.error || 'Unable to read Azure DevOps execution data.');
       cache = { ...result, coverageStart };
       showHistory();
     } catch (error) {
@@ -457,17 +407,7 @@
   through.value = formatDay(today);
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (!plansLoaded) loadPlans();
-    else if (plan.value && suite.value) loadHistory(true);
-    else if (plan.value && suite.disabled) loadSuites();
-    else setStatus('Select a test plan and suite.');
-  });
-  plan.addEventListener('change', loadSuites);
-  plan.addEventListener('focus', loadPlans);
-  suite.addEventListener('change', () => {
-    resetHistory();
-    if (suite.value) loadHistory();
-    else setStatus('Select a test suite.');
+    loadHistory(true);
   });
   from.addEventListener('change', () => loadHistory());
   through.addEventListener('change', () => loadHistory());
@@ -477,21 +417,12 @@
   byId('Later').onclick = () => { page += 1; render({ scrollToStart: true }); };
   timeline.addEventListener('scroll', hideTooltip);
   timeline.addEventListener('pointerleave', hideTooltip);
-  const chartsTab = document.querySelector('#testResultsChartsTab');
-  chartsTab?.addEventListener('click', loadPlans);
-  chartsTab?.addEventListener('focus', () => {
-    if (chartsTab.getAttribute('aria-selected') === 'true') loadPlans();
-  });
-  window.addEventListener('ado-connection-changed', event => {
-    planRequest?.abort();
-    suiteRequest?.abort();
-    planRequest = suiteRequest = null;
-    plansLoaded = false;
-    setOptions(plan, 'Select a plan', []);
-    setOptions(suite, 'Select a suite', []);
-    suite.disabled = true;
-    resetHistory();
-    if (event.detail.connected && !form.closest('[role="tabpanel"]').hidden) loadPlans();
-    else setStatus('Select a plan and suite to load execution history.');
-  });
+  window.TestSuiteExecution = {
+    clear,
+    loadSuite({ planId, suiteId }) {
+      suiteContext = { planId, suiteId };
+      refresh.disabled = false;
+      loadHistory();
+    },
+  };
 })();

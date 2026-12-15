@@ -90,13 +90,15 @@ def test_history_deduplicates_by_run_and_result_and_flags_partial_reads(client, 
     assert "test-only-secret" not in response.get_data(as_text=True)
 
 
-def test_list_plans_and_suites_use_the_connected_project(client, monkeypatch):
-    read = Mock(side_effect=[[{"id": 2, "name": "Plan"}], [{"id": 3, "name": "Suite"}]])
+def test_history_requires_both_scope_ids_and_reads_only_the_requested_suite(client, monkeypatch):
+    read = Mock(return_value=[])
     monkeypatch.setattr(AdoClient, "_read_test_plan_pages", read)
-    assert client.get(BASE + "/plans").json == {"items": [{"id": 2, "name": "Plan"}]}
-    assert client.get(BASE + "/plans/2/suites").json == {"items": [{"id": 3, "name": "Suite"}]}
-    assert [call.args[0] for call in read.call_args_list] == ["Plans", "Plans/2/Suites"]
-    assert client.get(BASE + "/history").status_code == 400
+    monkeypatch.setattr(AdoClient, "list_test_runs_for_plan", Mock(return_value=[]))
+    query = {"start": "2025-12-20T00:00:00Z", "planId": 2}
+    assert client.get(BASE + "/history", query_string=query).status_code == 400
+    read.assert_not_called()
+    assert client.get(BASE + "/history", query_string={**query, "suiteId": 3}).status_code == 200
+    read.assert_called_once_with("Plans/2/Suites/3/TestPoint")
 
 
 def test_empty_history(client, monkeypatch):
