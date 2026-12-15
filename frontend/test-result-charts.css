@@ -186,6 +186,7 @@
 .execution-filters > div {
   display: grid;
   gap: 4px;
+  margin: 0;
   font-size: 13px;
   color: var(--muted);
 }
@@ -197,11 +198,58 @@
 
 .execution-controls input {
   width: 116px;
-  min-height: 38px;
+  height: 38px;
 }
 
 .execution-controls input[type="number"] {
   width: 85px;
+}
+
+.execution-date-control {
+  display: grid;
+  gap: 4px;
+}
+
+.execution-date-field {
+  position: relative;
+  display: flex;
+}
+
+.execution-date-field input[type="text"] {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.execution-date-field input[type="date"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.execution-calendar-button {
+  display: grid;
+  place-items: center;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-radius: 0 6px 6px 0;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.execution-calendar-button::before {
+  content: '';
+  width: 14px;
+  height: 13px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  background: linear-gradient(currentColor, currentColor) 0 3px / 100% 1px no-repeat;
+}
+
+.execution-calendar-button:hover {
+  background: var(--bg);
 }
 
 .execution-controls #executionLoggers {
@@ -240,6 +288,34 @@
 .execution-analytics h4 {
   margin: 14px 0 8px;
   font-size: 15px;
+}
+
+.execution-activity-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 14px 0 8px;
+}
+
+.execution-activity-heading h4 {
+  margin: 0;
+}
+
+.execution-idle-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.execution-idle-toggle input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 .execution-legend {
